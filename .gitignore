@@ -17,6 +17,7 @@ tools/model-parts/
 
 # 程序运行时在自己文件夹里生成的文件
 上次设置.json
+上次设置.json.tmp
 运行日志.txt
 筛选记忆.txt
 筛选记忆_清空前.txt

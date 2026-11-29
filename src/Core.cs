@@ -7,18 +7,19 @@ namespace SucaiShaixuan
 {
     public static class AppInfo
     {
-        public const string Name = "素材筛选器";
-        public const string Version = "v2.3";
+        public const string Name = "Bxe";
+        public const string Version = "v3.0";
+        public const string OldName = "素材筛选器";   // up to v2.4 (folders, exe and pointer of older installs)
     }
 
     // Package layout (everything is relative to the exe, so the folder can be unzipped anywhere):
-    //   素材筛选器.exe  设置.ini  运行日志.txt  上次设置.json  筛选记忆.txt
+    //   Bxe.exe  设置.ini  运行日志.txt  上次设置.json  筛选记忆.txt
     //   runtime\python\python.exe       private Python 3.11 with the recognition libraries
     //   runtime\app\shaixuan.py         recognition engine (runs as a child process)
     //   runtime\models\faster-whisper-* speech models (small comes with the package, the rest via 模型下载)
     internal static class Paths
     {
-        public static readonly string AppDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        public static readonly string AppDir = DirOf(AppDomain.CurrentDomain.BaseDirectory);
         public static readonly string RuntimeDir = Path.Combine(AppDir, "runtime");
         public static readonly string PythonExe = Path.Combine(RuntimeDir, "python\\python.exe");
         public static readonly string EngineScript = Path.Combine(RuntimeDir, "app\\shaixuan.py");
@@ -26,15 +27,25 @@ namespace SucaiShaixuan
         public static readonly string ConfigPath = Path.Combine(AppDir, "设置.ini");
         public static readonly string StatePath = Path.Combine(AppDir, "上次设置.json");
         public static readonly string LogPath = Path.Combine(AppDir, "运行日志.txt");
-        public static readonly string IconPath = Path.Combine(AppDir, "素材筛选器.ico");
+        public static readonly string IconPath = Path.Combine(AppDir, "Bxe.ico");
         public static readonly string MemoryPath = Path.Combine(AppDir, "筛选记忆.txt");
         public static readonly string MemoryBackupPath = Path.Combine(AppDir, "筛选记忆_清空前.txt");
         // Which folder the app last ran from (outside the app folder, so a newer version unzipped somewhere
         // else can find the old 筛选记忆 and rules; see Migrate).
         public static readonly string LastHomePath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "素材筛选器", "上次位置.txt");
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Bxe", "上次位置.txt");
+        // Where v2.3 / v2.4 (still called 素材筛选器) wrote the same pointer.
+        public static readonly string OldLastHomePath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppInfo.OldName, "上次位置.txt");
 
         private static readonly object LogLock = new object();
+
+        // Without the trailing backslash, except for a drive root: "E:" alone would mean the current folder on E.
+        private static string DirOf(string dir)
+        {
+            string d = (dir ?? "").TrimEnd('\\');
+            return d.EndsWith(":") ? d + "\\" : d;
+        }
 
         // Explorer can run an exe straight out of a zip; it then sits alone in a temp folder.
         public static string MissingPartsMessage()
@@ -43,9 +54,9 @@ namespace SucaiShaixuan
             string dir = AppDir.ToLowerInvariant();
             if (dir.Contains("\\temp") && (dir.Contains(".zip") || dir.Contains("rar$") || dir.Contains("7z")))
             {
-                return "现在是在压缩包里直接打开的，软件找不到它的识别组件。\n\n请先把压缩包「全部解压」出来，再双击解压出来的文件夹里的「素材筛选器.exe」。";
+                return "现在是在压缩包里直接打开的，软件找不到它的识别组件。\n\n请先把压缩包「全部解压」出来，再双击解压出来的文件夹里的「Bxe.exe」。";
             }
-            return "软件文件夹不完整：找不到 runtime 文件夹里的识别组件。\n\n请把压缩包重新完整解压一次，不要只复制「素材筛选器.exe」。";
+            return "软件文件夹不完整：找不到 runtime 文件夹里的识别组件。\n\n请把压缩包重新完整解压一次，不要只复制「Bxe.exe」。";
         }
 
         public static void AppendLog(string text)
@@ -203,6 +214,7 @@ namespace SucaiShaixuan
         public bool Watch = true;
         public bool AutoStop = true;   // with Watch: stop by itself when nothing new turns up for a while
         public bool Recursive;
+        public string Theme = "deep";  // 背景色 (Palette.Id)
 
         public static AppState Load()
         {
@@ -214,6 +226,7 @@ namespace SucaiShaixuan
                     if (s != null)
                     {
                         if (s.Folder == null) s.Folder = "";
+                        if (string.IsNullOrEmpty(s.Theme)) s.Theme = "deep";
                         return s;
                     }
                 }
@@ -224,14 +237,28 @@ namespace SucaiShaixuan
             return new AppState();
         }
 
+        // Written next to it first and then swapped in: a crash or power cut halfway through leaves the old
+        // file, not a broken one (which would silently bring back the default folder, ticks and colours).
         public void Save()
         {
+            string tmp = Paths.StatePath + ".tmp";
             try
             {
-                File.WriteAllText(Paths.StatePath, new JavaScriptSerializer().Serialize(this), new UTF8Encoding(false));
+                File.WriteAllText(tmp, new JavaScriptSerializer().Serialize(this), new UTF8Encoding(false));
+                if (File.Exists(Paths.StatePath)) File.Replace(tmp, Paths.StatePath, null, true);
+                else File.Move(tmp, Paths.StatePath);
             }
             catch
             {
+                try
+                {
+                    // File.Replace is not available everywhere (FAT32 USB sticks, some network drives).
+                    File.Copy(tmp, Paths.StatePath, true);
+                    File.Delete(tmp);
+                }
+                catch
+                {
+                }
             }
         }
     }

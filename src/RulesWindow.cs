@@ -22,6 +22,7 @@ namespace SucaiShaixuan
         private readonly Rules _r;
         private TextBox _douyin;
         private TextBox _price;
+        private TextBox _ignore;
         private TextBox _interval;
         private TextBox _score;
         private TextBox _idle;
@@ -50,8 +51,10 @@ namespace SucaiShaixuan
             Background = Brushes.Transparent;
             ResizeMode = ResizeMode.NoResize;
             ShowInTaskbar = false;
-            FontFamily = new FontFamily("Microsoft YaHei");
+            FontFamily = UiFont;
             UseLayoutRounding = true;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            Theme.Ensure(this);
             Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = MainWindow.MakeScrollBarStyle();
             BuildUi();
             Load(r);
@@ -64,16 +67,8 @@ namespace SucaiShaixuan
             Style check = MainWindow.MakeCheckBoxStyle();
             Style secondary = MainWindow.MakeSecondaryButtonStyle();
 
-            var root = new Grid { Background = SB(1, 255, 255, 255) };
-            var frame = new Border
-            {
-                Margin = new Thickness(12.0),
-                Background = Brushes.White,
-                CornerRadius = new CornerRadius(18.0),
-                BorderBrush = SB(CBorder),
-                BorderThickness = new Thickness(1.0),
-                Effect = Shadow(Color.FromRgb(110, 126, 150), 24.0, 0.0, 0.35)
-            };
+            var root = new Grid { Background = SB(1, 0, 0, 0) };
+            var frame = MainWindow.DialogFrame();
             root.Children.Add(frame);
             var g = new Grid();
             g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(52.0) });
@@ -82,10 +77,12 @@ namespace SucaiShaixuan
             frame.Child = g;
             Content = root;
 
-            var bar = new Grid { Background = Brushes.Transparent };
+            var bar = new Grid().Bg(K.Clear);
+            bar.Children.Add(new Border { Height = 1.0, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(18.0, 0.0, 18.0, 0.0) }.Bg(K.Line));
+            bar.Children.Add(new Border { Height = 1.0, Width = 120.0, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(18.0, 0.0, 0.0, 0.0) }.Bg(K.Accent));
             var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(20.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center };
-            head.Children.Add(MakeIcon(IconTune, SB(CPrimary), 17.0));
-            head.Children.Add(new TextBlock { Text = "筛选规则", FontSize = 16.0, FontWeight = FontWeights.Bold, Foreground = SB(CTextMain), Margin = new Thickness(9.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center });
+            head.Children.Add(MakeIcon(IconTune, K.Accent, 17.0));
+            head.Children.Add(MainWindow.DialogTitle("筛选规则"));
 
             bar.Children.Add(head);
             Button close = MainWindow.MakeWinButton(IconClose, true);
@@ -106,15 +103,19 @@ namespace SucaiShaixuan
             form.Children.Add(Section("抖音号关键词"));
 
             _douyin = Multi(input, 50.0);
-            form.Children.Add(_douyin);
+            form.Children.Add(WithExpand(_douyin, "抖音号关键词"));
             _at = new CheckBox { Style = check, Margin = new Thickness(2.0, 10.0, 0.0, 0.0), Content = Text("@用户名 也算") };
             form.Children.Add(_at);
 
             form.Children.Add(Section("价格关键词"));
 
             _price = Multi(input, 64.0);
-            form.Children.Add(_price);
+            form.Children.Add(WithExpand(_price, "价格关键词"));
 
+            form.Children.Add(Section("排除词"));
+            form.Children.Add(Label("关键词只是这些词的一部分时不算，比如「价值」：实现价值里的「现价」不算"));
+            _ignore = Multi(input, 50.0);
+            form.Children.Add(WithExpand(_ignore, "排除词"));
 
             form.Children.Add(Section("画面"));
             var nums = new Grid();
@@ -143,7 +144,7 @@ namespace SucaiShaixuan
             foreach (string l in ModelLabels) _model.Items.Add(l);
             _model.SelectionChanged += (s, e) => UpdateModelNote();
             form.Children.Add(_model);
-            _modelNote = new TextBlock { FontSize = 12.0, Foreground = SB(CWarn), VerticalAlignment = VerticalAlignment.Center };
+            _modelNote = new TextBlock { FontSize = 12.0, VerticalAlignment = VerticalAlignment.Center }.Fg(K.Warn);
             var download = new Button { Content = "下载", Height = 28.0, Width = 72.0, FontSize = 12.5, Style = secondary };
             download.Click += (s, e) => DownloadModel();
             _modelRow = TextAndButton(_modelNote, download);
@@ -184,7 +185,7 @@ namespace SucaiShaixuan
             var cancel = new Button { Content = "取消", Height = 36.0, Width = 88.0, Style = secondary, Margin = new Thickness(0.0, 0.0, 10.0, 0.0) };
             cancel.Click += (s, e) => Close();
             var save = new Button { Height = 36.0, Width = 110.0, Style = MainWindow.MakePrimaryButtonStyle() };
-            save.Content = new TextBlock { Text = "保存", FontWeight = FontWeights.Bold, Foreground = Brushes.White, FontSize = 14.0 };
+            save.Content = new TextBlock { Text = "保存", FontWeight = FontWeights.Bold, FontSize = 14.0 }.Fg(K.OnAccent);
             save.Click += (s, e) => Save();
             btns.Children.Add(cancel);
             btns.Children.Add(save);
@@ -193,19 +194,19 @@ namespace SucaiShaixuan
             g.Children.Add(foot);
         }
 
-        private static TextBlock Section(string text)
+        private static Grid Section(string text)
         {
-            return new TextBlock { Text = text, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = SB(CPrimaryDeep), Margin = new Thickness(0.0, 12.0, 0.0, 6.0) };
+            return MainWindow.SectionHead(text, 14.0);
         }
 
         private static TextBlock Label(string text)
         {
-            return new TextBlock { Text = text, FontSize = 12.5, Foreground = SB(CTextSub), Margin = new Thickness(0.0, 0.0, 0.0, 6.0), TextWrapping = TextWrapping.Wrap };
+            return new TextBlock { Text = text, FontSize = 12.5, Margin = new Thickness(0.0, 0.0, 0.0, 6.0), TextWrapping = TextWrapping.Wrap }.Fg(K.TextSub);
         }
 
         private static TextBlock Text(string text)
         {
-            return new TextBlock { Text = text, FontSize = 12.5, Foreground = SB(CTextMain), TextWrapping = TextWrapping.Wrap };
+            return new TextBlock { Text = text, FontSize = 12.5, TextWrapping = TextWrapping.Wrap }.Fg(K.Text);
         }
 
         private static TextBox Multi(Style style, double height)
@@ -221,6 +222,40 @@ namespace SucaiShaixuan
             };
             ScrollViewer.SetVerticalScrollBarVisibility(t, ScrollBarVisibility.Auto);
             return t;
+        }
+
+        // A keyword box with 展开 in its corner: opens the big one-word-per-line editor (WordEditor).
+        private Grid WithExpand(TextBox box, string title)
+        {
+            box.Padding = new Thickness(8.0, 6.0, 64.0, 6.0);   // the button sits over the right side
+            var g = new Grid();
+            g.Children.Add(box);
+            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            content.Children.Add(MakeIcon(IconExpand, K.Accent, 11.0));
+            content.Children.Add(new TextBlock { Text = "展开", FontSize = 11.5, Margin = new Thickness(4.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center }.Fg(K.Text));
+            var b = new Button
+            {
+                Content = content,
+                Height = 22.0,
+                Padding = new Thickness(7.0, 0.0, 8.0, 0.0),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0.0, 5.0, 6.0, 0.0),
+                Focusable = false,
+                ToolTip = "放大编辑，一行一个",
+                Style = MainWindow.MakeSecondaryButtonStyle()
+            };
+            b.Click += (s, e) =>
+            {
+                var ed = new WordEditor(title, box.Text) { Owner = this };
+                if (ed.ShowDialog() == true && ed.Result != null)
+                {
+                    box.Text = ed.Result;
+                    box.CaretIndex = box.Text.Length;
+                }
+            };
+            g.Children.Add(b);
+            return g;
         }
 
         private static TextBox Single(Style style)
@@ -243,6 +278,7 @@ namespace SucaiShaixuan
         {
             _douyin.Text = string.Join("，", Rules.SplitWords(r.DouyinWords));
             _price.Text = string.Join("，", Rules.SplitWords(r.PriceWords));
+            _ignore.Text = string.Join("，", Rules.SplitWords(r.IgnoreWords));
             _at.IsChecked = r.CheckAt;
             _interval.Text = r.Interval.ToString("0.##", CultureInfo.InvariantCulture);
             _score.Text = r.MinScore.ToString("0.##", CultureInfo.InvariantCulture);
@@ -281,7 +317,7 @@ namespace SucaiShaixuan
         {
             int n = Memory.Count;
             if (n == 0) return;
-            var r = MessageBox.Show(this, "清空以后，历史通过的 " + n + " 个视频换个文件夹或改了名字再出现，会重新检查。\n各个文件夹里「筛选记录.csv」记着的照样不重查。\n\n确定清空吗？",
+            var r = Dialog.Show(this, "清空以后，历史通过的 " + n + " 个视频换个文件夹或改了名字再出现，会重新检查。\n各个文件夹里「筛选记录.csv」记着的照样不重查。\n\n确定清空吗？",
                 "筛选记忆", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (r != MessageBoxResult.Yes) return;
             try
@@ -290,7 +326,7 @@ namespace SucaiShaixuan
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "清空不了：" + ex.Message, "筛选记忆", MessageBoxButton.OK, MessageBoxImage.Warning);
+                Dialog.Show(this, "清空不了：" + ex.Message, "筛选记忆", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             UpdateMemory();
         }
@@ -305,26 +341,27 @@ namespace SucaiShaixuan
             double interval, score;
             if (!ParseNum(_interval.Text, out interval) || interval < 0.2 || interval > 30)
             {
-                MessageBox.Show(this, "「每隔几秒看一帧」填 0.2 到 30 之间的数，比如 1。", "筛选规则", MessageBoxButton.OK, MessageBoxImage.Information);
+                Dialog.Show(this, "「每隔几秒看一帧」填 0.2 到 30 之间的数，比如 1。", "筛选规则", MessageBoxButton.OK, MessageBoxImage.Information);
                 _interval.Focus();
                 return;
             }
             if (!ParseNum(_score.Text, out score) || score < 0 || score > 0.99)
             {
-                MessageBox.Show(this, "「可信度」填 0 到 0.99 之间的数，比如 0.6。", "筛选规则", MessageBoxButton.OK, MessageBoxImage.Information);
+                Dialog.Show(this, "「可信度」填 0 到 0.99 之间的数，比如 0.6。", "筛选规则", MessageBoxButton.OK, MessageBoxImage.Information);
                 _score.Focus();
                 return;
             }
             double idle;
             if (!ParseNum(_idle.Text, out idle) || idle < 0 || idle > 240)
             {
-                MessageBox.Show(this, "「查完自动停止前等几分钟」填 0 到 240 之间的数，比如 2。", "筛选规则", MessageBoxButton.OK, MessageBoxImage.Information);
+                Dialog.Show(this, "「查完自动停止前等几分钟」填 0 到 240 之间的数，比如 2。", "筛选规则", MessageBoxButton.OK, MessageBoxImage.Information);
                 _idle.Focus();
                 return;
             }
             var r = _r.Clone();
             r.DouyinWords = string.Join(",", Rules.SplitWords(_douyin.Text));
             r.PriceWords = string.Join(",", Rules.SplitWords(_price.Text));
+            r.IgnoreWords = string.Join(",", Rules.SplitWords(_ignore.Text));
             r.CheckAt = _at.IsChecked == true;
             r.Interval = interval;
             r.MinScore = score;

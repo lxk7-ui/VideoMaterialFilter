@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -17,7 +17,7 @@ namespace SucaiShaixuan
         // Returns what was brought over (a line for the log), or null.
         public static string Run()
         {
-            // Only as the real 素材筛选器.exe: test tools that load this assembly must not copy anything
+            // Only as the real Bxe.exe: test tools that load this assembly must not copy anything
             // or move the pointer to their own folder.
             if (Assembly.GetEntryAssembly() != typeof(Migrate).Assembly) return null;
             string msg = null;
@@ -89,7 +89,8 @@ namespace SucaiShaixuan
                 if (!seen.Add(dir)) return;
                 try
                 {
-                    if (File.Exists(Path.Combine(dir, "素材筛选器.exe")) && File.Exists(Path.Combine(dir, "筛选记忆.txt"))) found.Add(dir);
+                    if ((File.Exists(Path.Combine(dir, "Bxe.exe")) || File.Exists(Path.Combine(dir, AppInfo.OldName + ".exe"))) &&
+                        File.Exists(Path.Combine(dir, "筛选记忆.txt"))) found.Add(dir);
                 }
                 catch
                 {
@@ -97,7 +98,10 @@ namespace SucaiShaixuan
             };
             try
             {
-                if (File.Exists(Paths.LastHomePath)) consider(File.ReadAllText(Paths.LastHomePath));
+                foreach (string ptr in new[] { Paths.LastHomePath, Paths.OldLastHomePath })
+                {
+                    if (File.Exists(ptr)) consider(File.ReadAllText(ptr));
+                }
             }
             catch
             {
@@ -121,7 +125,7 @@ namespace SucaiShaixuan
                 }
             }
             roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"));
-            // Only folders that look like ours, two levels down: 素材筛选器_v2.2_便携版\素材筛选器, 视频素材工具_v2\素材筛选器
+            // Only folders that look like ours, two levels down: 素材筛选器_v2.2_便携版\素材筛选器, 视频素材工具_v2\Bxe, Bxe_v3.0_便携版\Bxe
             foreach (string root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 consider(root);
@@ -137,7 +141,7 @@ namespace SucaiShaixuan
         private static bool Ours(string dir)
         {
             string n = Path.GetFileName(dir);
-            return n.Contains("素材筛选器") || n.Contains("视频素材");
+            return n.Contains(AppInfo.OldName) || n.Contains("视频素材") || n.IndexOf("Bxe", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static IEnumerable<string> Dirs(string dir)

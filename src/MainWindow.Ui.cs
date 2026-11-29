@@ -21,11 +21,10 @@ namespace SucaiShaixuan
             Resources["PrimaryButton"] = MakePrimaryButtonStyle();
             Resources["StopButton"] = MakeStopButtonStyle();
             Resources["SecondaryButton"] = MakeSecondaryButtonStyle();
-            Resources["GhostButton"] = MakeGhostButtonStyle(false);
-            Resources["DarkGhostButton"] = MakeGhostButtonStyle(true);
+            Resources["GhostButton"] = MakeGhostButtonStyle();
             Resources["InputBox"] = MakeTextBoxStyle();
             Resources["Check"] = MakeCheckBoxStyle();
-            Resources["Bar"] = MakeProgressBarStyle(8.0);
+            Resources["Bar"] = MakeProgressBarStyle(6.0);
             Resources["Pill"] = MakePillStyle();
             Resources[typeof(ScrollBar)] = MakeScrollBarStyle();
         }
@@ -34,17 +33,18 @@ namespace SucaiShaixuan
         {
             Title = AppInfo.Name + " " + AppInfo.Version;
             Rect work = SystemParameters.WorkArea;
-            Width = Math.Min(1120.0, work.Width);
-            Height = Math.Min(760.0, work.Height);
-            MinWidth = Math.Min(920.0, work.Width);
-            MinHeight = Math.Min(620.0, work.Height);
+            Width = Math.Min(1140.0, work.Width);
+            Height = Math.Min(770.0, work.Height);
+            MinWidth = Math.Min(940.0, work.Width);
+            MinHeight = Math.Min(630.0, work.Height);
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
             Background = Brushes.Transparent;
             ResizeMode = ResizeMode.CanResize;
-            FontFamily = new FontFamily("Microsoft YaHei");
+            FontFamily = UiFont;
             UseLayoutRounding = true;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
             StateChanged += WindowStateChanged;
             if (File.Exists(Paths.IconPath))
             {
@@ -64,18 +64,14 @@ namespace SucaiShaixuan
             }
 
             // Alpha 1 instead of transparent: the 10px margin must receive mouse input for resizing.
-            var root = new Grid { Background = SB(1, 255, 255, 255) };
-            _windowFrame = new Border
-            {
-                Background = SB(CPageBg),
-                CornerRadius = new CornerRadius(18.0),
-                Margin = new Thickness(10.0),
-                BorderBrush = SB(CBorder),
-                BorderThickness = new Thickness(1.0),
-                Effect = Shadow(Color.FromRgb(110, 126, 150), 24.0, 0.0, 0.35)
-            };
+            var root = new Grid { Background = SB(1, 0, 0, 0) };
+            _windowFrame = new Chamfer { Margin = new Thickness(10.0), Cut = 18.0, BorderThickness = 1.0, AccentSize = 22.0 }.Bg(K.Page);
+            _windowFrame.SetResourceReference(Chamfer.BorderBrushProperty, K.LineHi);
+            _windowFrame.SetResourceReference(Chamfer.AccentProperty, K.Accent);
+            _windowGlow = new DropShadowEffect { BlurRadius = 26.0, ShadowDepth = 0.0 };
+            _windowFrame.Effect = _windowGlow;
             var shell = new Grid();
-            shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(52.0) });
+            shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(54.0) });
             shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
             _windowFrame.Child = shell;
             root.Children.Add(_windowFrame);
@@ -83,9 +79,9 @@ namespace SucaiShaixuan
 
             BuildTitleBar(shell);
 
-            var body = new Grid { Margin = new Thickness(16.0, 14.0, 16.0, 16.0) };
-            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(352.0) });
-            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16.0) });
+            var body = new Grid { Margin = new Thickness(16.0, 12.0, 16.0, 16.0) };
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(348.0) });
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14.0) });
             body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             Grid.SetRow(body, 1);
             shell.Children.Add(body);
@@ -96,92 +92,84 @@ namespace SucaiShaixuan
             UIElement right = BuildRight();
             Grid.SetColumn(right, 2);
             body.Children.Add(right);
+            ApplyGlow();
         }
 
         private void BuildTitleBar(Grid shell)
         {
-            _titleBar = new Border { Background = Brushes.White, CornerRadius = new CornerRadius(18.0, 18.0, 0.0, 0.0) };
+            _titleBar = new Border { Margin = new Thickness(1.0, 1.0, 1.0, 0.0) }.Bg(K.Clear);
             var title = new Grid();
-            var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center };
-            var logo = new Border
-            {
-                Width = 34.0,
-                Height = 34.0,
-                CornerRadius = new CornerRadius(9.0),
-                Background = LG(Color.FromRgb(64, 132, 196), CPrimaryDeep, new Point(0, 0), new Point(1, 1)),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            logo.Child = MakeIcon(IconFilter, Brushes.White, 17.0);
-            brand.Children.Add(logo);
+            var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(20.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center };
+            brand.Children.Add(Logo(30.0));
             brand.Children.Add(new TextBlock
             {
-                Text = AppInfo.Name,
-                Foreground = SB(CTextMain),
-                FontSize = 17.0,
+                Text = AppInfo.Name.ToUpperInvariant(),
+                FontFamily = TechFont,
+                FontSize = 21.0,
                 FontWeight = FontWeights.Bold,
-                Margin = new Thickness(11.0, 0.0, 0.0, 0.0),
+                Margin = new Thickness(11.0, 0.0, 0.0, 1.0),
                 VerticalAlignment = VerticalAlignment.Center
-            });
-            var badge = new Border
-            {
-                Background = SB(28, 46, 108, 168),
-                CornerRadius = new CornerRadius(6.0),
-                Padding = new Thickness(7.0, 2.0, 7.0, 2.0),
-                Margin = new Thickness(9.0, 0.0, 0.0, 0.0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            badge.Child = new TextBlock { Text = AppInfo.Version, Foreground = SB(CPrimary), FontSize = 11.0 };
+            }.Fg(K.Text));
+            var badge = new Chamfer { Cut = 5.0, Corners = Cuts.TopLeft, BorderThickness = 1.0, Padding = new Thickness(7.0, 1.0, 7.0, 2.0), Margin = new Thickness(10.0, 1.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center }.Bg(K.AccentSoft);
+            badge.SetResourceReference(Chamfer.BorderBrushProperty, K.AccentLine);
+            badge.Child = new TextBlock { Text = AppInfo.Version, FontFamily = TechFont, FontSize = 11.5 }.Fg(K.Accent);
             brand.Children.Add(badge);
             title.Children.Add(brand);
 
-            var status = new StackPanel
+            var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0.0, 0.0, 12.0, 0.0), VerticalAlignment = VerticalAlignment.Center };
+            var status = new Chamfer { Cut = 6.0, BorderThickness = 1.0, Padding = new Thickness(10.0, 4.0, 12.0, 5.0), Margin = new Thickness(0.0, 0.0, 10.0, 0.0), VerticalAlignment = VerticalAlignment.Center }.Bg(K.Panel);
+            status.SetResourceReference(Chamfer.BorderBrushProperty, K.Line);
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            _statusDot = new Rectangle
             {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0.0, 0.0, 162.0, 0.0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            _statusDot = new Ellipse
-            {
-                Width = 9.0,
-                Height = 9.0,
-                Fill = SB(CSuccess),
+                Width = 7.0,
+                Height = 7.0,
                 VerticalAlignment = VerticalAlignment.Center,
-                Effect = new DropShadowEffect { Color = CSuccess, BlurRadius = 8.0, ShadowDepth = 0.0 }
-            };
-            _headerStatus = new TextBlock
-            {
-                Text = "就绪",
-                Foreground = SB(CTextSub),
-                FontSize = 12.5,
-                Margin = new Thickness(7.0, 0.0, 0.0, 0.0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            status.Children.Add(_statusDot);
-            status.Children.Add(_headerStatus);
-            title.Children.Add(status);
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = new RotateTransform(45.0),
+                Effect = new DropShadowEffect { BlurRadius = 9.0, ShadowDepth = 0.0 }
+            }.Fill(K.Keep);
+            _headerStatus = new TextBlock { Text = "就绪", FontSize = 12.0, Margin = new Thickness(9.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center }.Fg(K.TextSub);
+            sp.Children.Add(_statusDot);
+            sp.Children.Add(_headerStatus);
+            status.Child = sp;
+            right.Children.Add(status);
 
-            var winButtons = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0.0, 0.0, 10.0, 0.0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
+            _themeBtn = MakeWinButton(IconPalette, false);
+            _themeBtn.ToolTip = "背景色";
+            _themeBtn.Click += (s, e) => ShowThemes();
+            right.Children.Add(_themeBtn);
+            right.Children.Add(new Border { Width = 1.0, Height = 16.0, Margin = new Thickness(6.0, 0.0, 6.0, 0.0), VerticalAlignment = VerticalAlignment.Center }.Bg(K.Line));
             Button minBtn = MakeWinButton(IconMin, false);
             minBtn.Click += (s, e) => WindowState = WindowState.Minimized;
             _maxBtn = MakeWinButton(IconMax, false);
             _maxBtn.Click += (s, e) => ToggleMaximize();
             Button closeBtn = MakeWinButton(IconClose, true);
             closeBtn.Click += (s, e) => Close();
-            winButtons.Children.Add(minBtn);
-            winButtons.Children.Add(_maxBtn);
-            winButtons.Children.Add(closeBtn);
-            title.Children.Add(winButtons);
+            right.Children.Add(minBtn);
+            right.Children.Add(_maxBtn);
+            right.Children.Add(closeBtn);
+            title.Children.Add(right);
+
+            // Hairline under the title bar with a lit segment at the left.
+            var under = new Grid { Height = 1.0, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(18.0, 0.0, 18.0, 0.0) };
+            under.Children.Add(new Border().Bg(K.Line));
+            under.Children.Add(new Border { Width = 220.0, HorizontalAlignment = HorizontalAlignment.Left, Height = 1.0 }.Bg(K.Accent));
+            title.Children.Add(under);
+
             _titleBar.Child = title;
             _titleBar.MouseLeftButtonDown += TitleBarDown;
             Grid.SetRow(_titleBar, 0);
             shell.Children.Add(_titleBar);
+        }
+
+        // The badge with the cut-out "B" (same drawing as Bxe.ico).
+        internal static FrameworkElement Logo(double size)
+        {
+            var g = new Grid { Width = 30.0, Height = 30.0 };
+            g.Children.Add(new Path { Data = Geo(LogoBadge) }.Fill(K.Accent));
+            g.Children.Add(new Path { Data = Geo(LogoB) }.Fill(K.OnAccent));
+            return new Viewbox { Width = size, Height = size, Child = g, VerticalAlignment = VerticalAlignment.Center };
         }
 
         // ---------------------------------------------------------------- left: folder, options, start
@@ -191,8 +179,8 @@ namespace SucaiShaixuan
             left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
             left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            var card = Card();
-            var inner = new Grid { Margin = new Thickness(18.0, 16.0, 16.0, 16.0) };
+            var card = MakePanel(Cuts.TopLeft | Cuts.BottomRight);
+            var inner = new Grid { Margin = new Thickness(18.0, 14.0, 16.0, 16.0) };
             inner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
             inner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
@@ -204,7 +192,7 @@ namespace SucaiShaixuan
             Grid.SetRow(card, 0);
             left.Children.Add(card);
 
-            form.Children.Add(GroupTitle("视频文件夹", IconFolder, 0.0));
+            form.Children.Add(SectionHead("视频文件夹", 0.0));
             _folderBox = new TextBox
             {
                 Height = 34.0,
@@ -216,10 +204,9 @@ namespace SucaiShaixuan
             _folderInfo = new TextBlock
             {
                 FontSize = 12.0,
-                Foreground = SB(CTextSub),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(2.0, 7.0, 0.0, 0.0)
-            };
+            }.Fg(K.TextSub);
             form.Children.Add(_folderInfo);
             Button openDir = SmallButton("打开文件夹", IconFolder);
             openDir.Click += (s, e) => OpenFolder(false);
@@ -227,16 +214,16 @@ namespace SucaiShaixuan
             openRej.Click += (s, e) => OpenFolder(true);
             form.Children.Add(ButtonRow(new Thickness(0.0, 10.0, 0.0, 0.0), openDir, openRej));
 
-            form.Children.Add(GroupTitle("检查", IconSearch, 20.0));
+            form.Children.Add(SectionHead("检查", 20.0));
             _frameCheck = Check("画面：抖音号、价格");
             _audioCheck = Check("语音：价格");
             form.Children.Add(_frameCheck);
             form.Children.Add(_audioCheck);
 
-            form.Children.Add(GroupTitle("选项", IconClock, 12.0));
+            form.Children.Add(SectionHead("选项", 12.0));
             _watchCheck = Check("自动检查新下载的视频");
             _autoStopCheck = Check("查完自动停止");
-            _autoStopCheck.Margin = new Thickness(30.0, 0.0, 0.0, 9.0);   // belongs to the option above
+            _autoStopCheck.Margin = new Thickness(28.0, 0.0, 0.0, 9.0);   // belongs to the option above
             _recCheck = Check("包含子文件夹");
             form.Children.Add(_watchCheck);
             form.Children.Add(_autoStopCheck);
@@ -252,15 +239,16 @@ namespace SucaiShaixuan
             Grid.SetRow(g, 1);
             inner.Children.Add(g);
 
-            _startBtn = new Button { Height = 52.0, Margin = new Thickness(0.0, 14.0, 0.0, 0.0), Style = (Style)Resources["PrimaryButton"] };
+            _startBtn = new Button { Height = 54.0, Margin = new Thickness(0.0, 12.0, 0.0, 0.0), Style = (Style)Resources["PrimaryButton"] };
             var startContent = new StackPanel { Orientation = Orientation.Horizontal };
-            _startIcon = MakeIcon(IconPlay, Brushes.White, 18.0);
+            _startIcon = new Path { Data = Geo(IconPlay), Width = 16.0, Height = 16.0, Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center };
+            _startIcon.SetBinding(Shape.FillProperty, new Binding("Foreground") { Source = _startBtn });
             _startText = new TextBlock
             {
                 Text = "开始筛选",
                 FontWeight = FontWeights.Bold,
-                FontSize = 15.5,
-                Margin = new Thickness(9.0, 0.0, 0.0, 0.0),
+                FontSize = 16.0,
+                Margin = new Thickness(10.0, 0.0, 0.0, 0.0),
                 VerticalAlignment = VerticalAlignment.Center
             };
             _startText.SetBinding(TextBlock.ForegroundProperty, new Binding("Foreground") { Source = _startBtn });
@@ -281,59 +269,59 @@ namespace SucaiShaixuan
             right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
             right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            // Status card.
-            var status = Card();
-            var sp = new StackPanel { Margin = new Thickness(20.0, 16.0, 20.0, 16.0) };
-            _stateTitle = new TextBlock { FontSize = 16.5, FontWeight = FontWeights.Bold, Foreground = SB(CTextMain), TextTrimming = TextTrimming.CharacterEllipsis };
-            _stateSub = new TextBlock { FontSize = 12.5, Foreground = SB(CTextSub), Margin = new Thickness(0.0, 4.0, 0.0, 0.0), TextTrimming = TextTrimming.CharacterEllipsis };
-            sp.Children.Add(_stateTitle);
-            sp.Children.Add(_stateSub);
-            var barRow = new Grid { Margin = new Thickness(0.0, 12.0, 0.0, 0.0) };
-            barRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            barRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92.0) });
-            _fileBar = new ProgressBar { Minimum = 0.0, Maximum = 100.0, Style = (Style)Resources["Bar"], VerticalAlignment = VerticalAlignment.Center };
-            _stageText = new TextBlock { FontSize = 12.0, Foreground = SB(CTextHint), TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(_fileBar, 0);
+            // Status panel.
+            var status = MakePanel(Cuts.TopRight | Cuts.BottomLeft);
+            var sp = new StackPanel { Margin = new Thickness(20.0, 14.0, 20.0, 16.0) };
+            var head = new Grid();
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var titles = new StackPanel();
+            _stateTitle = new TextBlock { FontSize = 18.0, FontWeight = FontWeights.Bold, TextTrimming = TextTrimming.CharacterEllipsis }.Fg(K.Text);
+            _stateSub = new TextBlock { FontSize = 12.5, Margin = new Thickness(0.0, 3.0, 0.0, 0.0), TextTrimming = TextTrimming.CharacterEllipsis }.Fg(K.TextSub);
+            titles.Children.Add(_stateTitle);
+            titles.Children.Add(_stateSub);
+            head.Children.Add(titles);
+            _stageText = new TextBlock { FontSize = 12.0, FontFamily = MonoFont, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12.0, 0.0, 0.0, 1.0) }.Fg(K.Accent);
             Grid.SetColumn(_stageText, 1);
-            barRow.Children.Add(_fileBar);
-            barRow.Children.Add(_stageText);
-            sp.Children.Add(barRow);
-            var stats = new UniformGrid { Columns = 6, Margin = new Thickness(0.0, 14.0, 0.0, 0.0) };
-            _statChecked = StatTile(stats, "已查", CTextMain);
-            _statKept = StatTile(stats, "保留", CKeep);
-            _statRejected = StatTile(stats, "筛掉", CReject);
-            _statError = StatTile(stats, "出错", CWarn);
-            _statSkipped = StatTile(stats, Rec.MemoReason, CMemo);
-            _statLeft = StatTile(stats, "待检查", CTextSub);
+            head.Children.Add(_stageText);
+            sp.Children.Add(head);
+            _fileBar = new ProgressBar { Minimum = 0.0, Maximum = 100.0, Style = (Style)Resources["Bar"], Margin = new Thickness(0.0, 11.0, 0.0, 0.0) };
+            sp.Children.Add(_fileBar);
+            var stats = new UniformGrid { Columns = 6, Margin = new Thickness(0.0, 14.0, -8.0, 0.0) };
+            _statChecked = StatTile(stats, "已查", K.Accent);
+            _statKept = StatTile(stats, "保留", K.Keep);
+            _statRejected = StatTile(stats, "筛掉", K.Reject);
+            _statError = StatTile(stats, "出错", K.Warn);
+            _statSkipped = StatTile(stats, Rec.MemoReason, K.Memo);
+            _statLeft = StatTile(stats, "待检查", K.TextHint);
             sp.Children.Add(stats);
             status.Child = sp;
             Grid.SetRow(status, 0);
             right.Children.Add(status);
 
-            // Result list card.
-            var listCard = Card();
+            // Result list panel.
+            var listCard = MakePanel(Cuts.TopLeft | Cuts.BottomRight);
             listCard.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
-            var lg = new Grid { Margin = new Thickness(16.0, 14.0, 12.0, 10.0) };
+            var lg = new Grid { Margin = new Thickness(16.0, 12.0, 12.0, 10.0) };
             lg.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             lg.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             lg.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
 
-            var head = new Grid { Margin = new Thickness(4.0, 0.0, 4.0, 0.0) };
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            var lhead = new Grid { Margin = new Thickness(4.0, 0.0, 4.0, 0.0) };
+            lhead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            lhead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             var headTitle = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            headTitle.Children.Add(MakeIcon(IconVideo, SB(CPrimary), 16.0));
+            headTitle.Children.Add(MakeIcon(IconVideo, K.Accent, 15.0));
             headTitle.Children.Add(new TextBlock
             {
                 Text = "检查记录",
                 FontSize = 14.0,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = SB(CTextMain),
                 Margin = new Thickness(8.0, 0.0, 0.0, 0.0),
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            }.Fg(K.Text));
             Grid.SetColumn(headTitle, 0);
-            head.Children.Add(headTitle);
+            lhead.Children.Add(headTitle);
             var pills = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
             _pillAll = Pill(pills, "全部", "");
             _pillReject = Pill(pills, "筛掉", "筛掉");
@@ -342,20 +330,20 @@ namespace SucaiShaixuan
             _pillError = Pill(pills, "出错", "出错");
             _pillAll.IsChecked = true;
             Grid.SetColumn(pills, 1);
-            head.Children.Add(pills);
-            Grid.SetRow(head, 0);
-            lg.Children.Add(head);
+            lhead.Children.Add(pills);
+            Grid.SetRow(lhead, 0);
+            lg.Children.Add(lhead);
 
             var actionRow = new Grid { Margin = new Thickness(4.0, 12.0, 0.0, 8.0) };
             actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            // Ticks every row in the current view; a dash when only some are picked. Its label reads 全选, or
+            // Ticks every row in the current view; a bar when only some are picked. Its label reads 全选, or
             // 已选 N while rows are picked (wide enough for that, so the buttons do not move).
-            _selCount = new TextBlock { Text = "全选", FontSize = 12.5, Foreground = SB(CTextMain), MinWidth = 46.0 };
+            _selCount = new TextBlock { Text = "全选", FontSize = 12.5, MinWidth = 46.0 }.Fg(K.Text);
             _selectAll = new CheckBox
             {
                 Style = (Style)Resources["Check"],
-                Margin = new Thickness(6.0, 0.0, 10.0, 0.0),
+                Margin = new Thickness(7.0, 0.0, 10.0, 0.0),
                 VerticalAlignment = VerticalAlignment.Center,
                 Focusable = false,
                 Content = _selCount
@@ -371,10 +359,8 @@ namespace SucaiShaixuan
             _locateBtn = ActionButton(actions, "打开所在位置", IconFolder);
             _locateBtn.Click += (s, e) => LocateSelected();
             _restoreBtn = ActionButton(actions, "放回原处", IconUndo);
-            _restoreBtn.ToolTip = "筛错了？把选中的视频挪回原来的文件夹，以后不再查它";
             _restoreBtn.Click += (s, e) => RestoreSelected();
             _recheckBtn = ActionButton(actions, "重新检查", IconRefresh);
-            _recheckBtn.ToolTip = "改了规则以后想再查一遍：选中的视频下次点「开始筛选」时重新检查";
             _recheckBtn.Click += (s, e) => RecheckSelected();
 
             Grid.SetRow(actionRow, 1);
@@ -408,7 +394,6 @@ namespace SucaiShaixuan
             _emptyText = new TextBlock
             {
                 FontSize = 13.0,
-                Foreground = SB(CTextHint),
                 TextAlignment = TextAlignment.Center,
                 TextWrapping = TextWrapping.Wrap,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -416,7 +401,7 @@ namespace SucaiShaixuan
                 LineHeight = 22.0,
                 Margin = new Thickness(30.0),
                 IsHitTestVisible = false
-            };
+            }.Fg(K.TextHint);
             listHost.Children.Add(_emptyText);
             Grid.SetRow(listHost, 2);
             lg.Children.Add(listHost);
@@ -424,50 +409,43 @@ namespace SucaiShaixuan
             Grid.SetRow(listCard, 1);
             right.Children.Add(listCard);
 
-            // Log card (collapsed: shows only the latest line).
-            var logCard = new Border
-            {
-                Background = SB(Color.FromRgb(28, 32, 40)),
-                CornerRadius = new CornerRadius(14.0),
-                Margin = new Thickness(0.0, 12.0, 0.0, 0.0),
-                Effect = Shadow(Color.FromRgb(180, 192, 208), 12.0, 2.0, 0.45)
-            };
+            // Log (collapsed: shows only the latest line).
+            var logCard = new Chamfer { Cut = 12.0, Corners = Cuts.TopLeft | Cuts.BottomRight, BorderThickness = 1.0, Margin = new Thickness(0.0, 12.0, 0.0, 0.0) }.Bg(K.LogBg);
+            logCard.SetResourceReference(Chamfer.BorderBrushProperty, K.Line);
             var logGrid = new Grid();
             logGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             logGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var logHeader = new Border { Height = 40.0, Background = Brushes.Transparent, Cursor = Cursors.Hand };
+            var logHeader = new Border { Height = 40.0, Cursor = Cursors.Hand }.Bg(K.Clear);
             var hg = new Grid();
             hg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             hg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             hg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             hg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var hl = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center };
-            hl.Children.Add(MakeIcon(IconTerminal, SB(Color.FromRgb(120, 190, 255)), 16.0));
+            hl.Children.Add(MakeIcon(IconTerminal, K.Accent, 15.0));
             hl.Children.Add(new TextBlock
             {
                 Text = "运行日志",
-                Foreground = SB(Color.FromRgb(205, 214, 228)),
                 FontSize = 13.0,
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(9.0, 0.0, 0.0, 0.0),
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            }.Fg(K.LogText));
             Grid.SetColumn(hl, 0);
             hg.Children.Add(hl);
             _logLast = new TextBlock
             {
-                Foreground = SB(Color.FromRgb(150, 162, 178)),
                 FontSize = 12.0,
                 Margin = new Thickness(14.0, 0.0, 10.0, 0.0),
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
-            };
+            }.Fg(K.LogDim);
             Grid.SetColumn(_logLast, 1);
             hg.Children.Add(_logLast);
             var openLog = new Button
             {
-                Style = (Style)Resources["DarkGhostButton"],
-                Content = new TextBlock { Text = "打开日志文件", FontSize = 12.0, Foreground = SB(Color.FromRgb(120, 190, 255)) },
+                Style = (Style)Resources["GhostButton"],
+                Content = new TextBlock { Text = "打开日志文件", FontSize = 12.0 }.Fg(K.Accent),
                 Padding = new Thickness(10.0, 4.0, 10.0, 4.0),
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -478,7 +456,7 @@ namespace SucaiShaixuan
             };
             Grid.SetColumn(openLog, 2);
             hg.Children.Add(openLog);
-            _logArrow = MakeIcon(IconChevronUp, SB(Color.FromRgb(170, 182, 198)), 16.0);
+            _logArrow = MakeIcon(IconChevronUp, K.LogDim, 15.0);
             _logArrow.Margin = new Thickness(6.0, 0.0, 16.0, 0.0);
             Grid.SetColumn(_logArrow, 3);
             hg.Children.Add(_logArrow);
@@ -490,8 +468,7 @@ namespace SucaiShaixuan
             {
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0.0),
-                Foreground = SB(Color.FromRgb(220, 226, 234)),
-                FontFamily = new FontFamily("Consolas, Microsoft YaHei"),
+                FontFamily = MonoFont,
                 FontSize = 12.0,
                 Margin = new Thickness(14.0, 0.0, 10.0, 12.0),
                 IsReadOnly = true,
@@ -500,41 +477,23 @@ namespace SucaiShaixuan
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 CaretBrush = Brushes.Transparent,
                 Visibility = Visibility.Collapsed
-            };
+            }.Fg(K.LogText);
+            _logBox.SetResourceReference(TextBoxBase.SelectionBrushProperty, K.Accent);
             Grid.SetRow(_logBox, 1);
             logGrid.Children.Add(_logBox);
             logCard.Child = logGrid;
             Grid.SetRow(logCard, 2);
             right.Children.Add(logCard);
-            _logArrow.Data = Geo(IconChevronUp);
             return right;
         }
 
         // ---------------------------------------------------------------- small builders
-        private static Border Card()
+        private static Chamfer MakePanel(Cuts corners)
         {
-            return new Border
-            {
-                Background = Brushes.White,
-                CornerRadius = new CornerRadius(18.0),
-                Effect = Shadow(Color.FromRgb(185, 198, 214), 16.0, 3.0, 0.5)
-            };
-        }
-
-        private static StackPanel GroupTitle(string text, string iconData, double top)
-        {
-            var p = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0.0, top, 0.0, 9.0) };
-            p.Children.Add(MakeIcon(iconData, SB(CPrimary), 14.0));
-            p.Children.Add(new TextBlock
-            {
-                Text = text,
-                FontSize = 13.0,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = SB(CPrimaryDeep),
-                Margin = new Thickness(8.0, 0.0, 0.0, 0.0),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            return p;
+            var c = new Chamfer { Cut = 14.0, Corners = corners, BorderThickness = 1.0, AccentSize = 12.0 }.Bg(K.Panel);
+            c.SetResourceReference(Chamfer.BorderBrushProperty, K.Line);
+            c.SetResourceReference(Chamfer.AccentProperty, K.AccentLine);
+            return c;
         }
 
         private CheckBox Check(string text)
@@ -543,7 +502,7 @@ namespace SucaiShaixuan
             {
                 Style = (Style)Resources["Check"],
                 Margin = new Thickness(2.0, 0.0, 0.0, 9.0),
-                Content = new TextBlock { Text = text, FontSize = 12.5, Foreground = SB(CTextMain), TextWrapping = TextWrapping.Wrap }
+                Content = new TextBlock { Text = text, FontSize = 12.5, TextWrapping = TextWrapping.Wrap }.Fg(K.Text)
             };
         }
 
@@ -573,8 +532,8 @@ namespace SucaiShaixuan
         {
             var btn = new Button { Height = 32.0, FontSize = 12.5, Style = (Style)Resources["SecondaryButton"] };
             var content = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-            content.Children.Add(MakeIcon(iconData, SB(CPrimary), 13.0));
-            content.Children.Add(new TextBlock { Text = text, Margin = new Thickness(6.0, 0.0, 0.0, 0.0), Foreground = SB(CPrimaryDeep), VerticalAlignment = VerticalAlignment.Center });
+            content.Children.Add(MakeIcon(iconData, K.Accent, 13.0));
+            content.Children.Add(new TextBlock { Text = text, Margin = new Thickness(6.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center }.Fg(K.Text));
             btn.Content = content;
             return btn;
         }
@@ -598,41 +557,41 @@ namespace SucaiShaixuan
             var btn = new Button
             {
                 Height = 30.0,
-                Padding = new Thickness(9.0, 0.0, 10.0, 0.0),
-                Margin = new Thickness(0.0, 0.0, 5.0, 0.0),
+                Padding = new Thickness(9.0, 0.0, 11.0, 0.0),
+                Margin = new Thickness(0.0, 0.0, 6.0, 0.0),
                 FontSize = 12.5,
                 Style = (Style)Resources["SecondaryButton"],
                 IsEnabled = false
             };
+            ToolTipService.SetShowOnDisabled(btn, true);
             var content = new StackPanel { Orientation = Orientation.Horizontal };
-            content.Children.Add(MakeIcon(iconData, SB(CPrimary), 12.0));
-            content.Children.Add(new TextBlock { Text = text, Margin = new Thickness(6.0, 0.0, 0.0, 0.0), Foreground = SB(CPrimaryDeep), VerticalAlignment = VerticalAlignment.Center });
+            content.Children.Add(MakeIcon(iconData, K.Accent, 12.0));
+            content.Children.Add(new TextBlock { Text = text, Margin = new Thickness(6.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center }.Fg(K.Text));
             btn.Content = content;
             host.Children.Add(btn);
             return btn;
         }
 
-        private TextBlock StatTile(Panel host, string label, Color color)
+        // Counter tile: coloured edge on the left, big number, small label.
+        private TextBlock StatTile(Panel host, string label, string colorKey)
         {
-            var b = new Border
-            {
-                Background = SB(Color.FromRgb(246, 248, 251)),
-                CornerRadius = new CornerRadius(12.0),
-                Padding = new Thickness(11.0, 8.0, 6.0, 8.0),
-                Margin = new Thickness(0.0, 0.0, 7.0, 0.0)
-            };
+            var cell = new Grid { Margin = new Thickness(0.0, 0.0, 8.0, 0.0) };
+            var b = new Chamfer { Cut = 8.0, Corners = Cuts.TopRight, BorderThickness = 1.0, Padding = new Thickness(11.0, 7.0, 5.0, 8.0) }.Bg(K.Panel2);
+            b.SetResourceReference(Chamfer.BorderBrushProperty, K.Line);
             var sp = new StackPanel();
-            var num = new TextBlock { Text = "0", FontSize = 20.0, FontWeight = FontWeights.Bold, Foreground = SB(color) };
+            var num = new TextBlock { Text = "0", FontSize = 24.0, FontFamily = TechFont, FontWeight = FontWeights.SemiBold }.Fg(colorKey);
             sp.Children.Add(num);
-            sp.Children.Add(new TextBlock { Text = label, FontSize = 11.5, Foreground = SB(CTextHint), Margin = new Thickness(0.0, 1.0, 0.0, 0.0) });
+            sp.Children.Add(new TextBlock { Text = label, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis }.Fg(K.TextHint));
             b.Child = sp;
-            host.Children.Add(b);
+            cell.Children.Add(b);
+            cell.Children.Add(new Border { Width = 2.0, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0.0, 9.0, 0.0, 9.0) }.Bg(colorKey));
+            host.Children.Add(cell);
             return num;
         }
 
         private RadioButton Pill(Panel host, string label, string filter)
         {
-            var count = new TextBlock { Text = "0", FontWeight = FontWeights.Bold, Margin = new Thickness(5.0, 0.0, 0.0, 0.0) };
+            var count = new TextBlock { Text = "0", FontFamily = TechFont, FontWeight = FontWeights.SemiBold, Margin = new Thickness(6.0, 1.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center };
             var content = new StackPanel { Orientation = Orientation.Horizontal };
             content.Children.Add(new TextBlock { Text = label });
             content.Children.Add(count);
@@ -651,6 +610,83 @@ namespace SucaiShaixuan
             var row = new FrameworkElementFactory(typeof(ResultRow));
             row.SetBinding(ResultRow.RecordProperty, new Binding());
             return row;
+        }
+
+        // ---------------------------------------------------------------- 背景色
+        private void ShowThemes()
+        {
+            if (_themePopup != null && _themePopup.IsOpen)
+            {
+                _themePopup.IsOpen = false;
+                return;
+            }
+            var panel = new Chamfer { Cut = 12.0, BorderThickness = 1.0, Padding = new Thickness(14.0, 12.0, 14.0, 14.0), AccentSize = 10.0 }.Bg(K.Panel);
+            panel.SetResourceReference(Chamfer.BorderBrushProperty, K.LineHi);
+            panel.SetResourceReference(Chamfer.AccentProperty, K.Accent);
+            panel.Effect = Shadow(Colors.Black, 18.0, 2.0, 0.45);
+            var sp = new StackPanel();
+            sp.Children.Add(SectionHead("背景色", 0.0));
+            var grid = new UniformGrid { Columns = 3 };
+            foreach (Palette p in Palettes) grid.Children.Add(Swatch(p));
+            sp.Children.Add(grid);
+            panel.Child = sp;
+            _themePopup = new Popup
+            {
+                Child = panel,
+                PlacementTarget = _themeBtn,
+                Placement = PlacementMode.Bottom,
+                HorizontalOffset = -250.0,
+                VerticalOffset = 6.0,
+                AllowsTransparency = true,
+                StaysOpen = false,
+                PopupAnimation = PopupAnimation.Fade
+            };
+            _themePopup.IsOpen = true;
+        }
+
+        // One scheme as a miniature: its page, a panel and its accent, named underneath.
+        private Button Swatch(Palette p)
+        {
+            bool cur = Current != null && Current.Id == p.Id;
+            var face = new Grid { Width = 92.0, Height = 52.0 };
+            face.Children.Add(new Chamfer { Cut = 8.0, BorderThickness = cur ? 2.0 : 1.0, Background = SB(p.Page), BorderBrush = SB(cur ? p.Accent : p.LineHi) });
+            face.Children.Add(new Chamfer { Cut = 5.0, Corners = Cuts.TopLeft, BorderThickness = 1.0, Background = SB(p.Panel), BorderBrush = SB(p.Line), Margin = new Thickness(9.0, 9.0, 34.0, 9.0) });
+            face.Children.Add(new Border { Background = SB(p.Accent), Width = 18.0, Height = 5.0, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0.0, 11.0, 10.0, 0.0) });
+            face.Children.Add(new Border { Background = SB(p.TextSub), Width = 18.0, Height = 2.0, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0.0, 21.0, 10.0, 0.0) });
+            face.Children.Add(new Border { Background = SB(p.TextSub), Width = 12.0, Height = 2.0, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0.0, 26.0, 16.0, 0.0) });
+            if (cur)
+            {
+                var tick = new Path { Data = Geo("M3.5,12.5 L9,18 L20.5,6"), Stroke = SB(p.Accent), StrokeThickness = 2.4, Width = 12.0, Height = 12.0, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0.0, 0.0, 9.0, 7.0) };
+                face.Children.Add(tick);
+            }
+            var sp = new StackPanel();
+            sp.Children.Add(face);
+            sp.Children.Add(new TextBlock { Text = p.Name, FontSize = 12.0, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0.0, 5.0, 0.0, 0.0) }.Fg(cur ? K.Accent : K.TextSub));
+            var b = new Button { Content = sp, Margin = new Thickness(4.0), Padding = new Thickness(4.0), Style = (Style)Resources["GhostButton"], ToolTip = p.Name };
+            b.Click += (s, e) =>
+            {
+                _themePopup.IsOpen = false;
+                SetTheme(p.Id);
+            };
+            return b;
+        }
+
+        private void SetTheme(string id)
+        {
+            if (Current != null && Current.Id == id) return;
+            Apply(id);
+            _state.Theme = Current.Id;
+            _state.Save();
+            Log("背景色换成了「" + Current.Name + "」。");
+        }
+
+        // Colours held as Color (glows) follow the scheme by hand.
+        private void ApplyGlow()
+        {
+            Palette p = Current ?? Palettes[0];
+            _windowGlow.Color = p.Dark ? p.Accent : Colors.Black;
+            _windowGlow.Opacity = p.Dark ? 0.22 : 0.22;
+            if (_statusDot != null) ((DropShadowEffect)_statusDot.Effect).Color = ColorOf(_stateKey ?? K.Keep);
         }
 
         // ---------------------------------------------------------------- window chrome
@@ -674,8 +710,7 @@ namespace SucaiShaixuan
             if (_windowFrame == null) return;
             bool max = WindowState == WindowState.Maximized;
             _windowFrame.Margin = new Thickness(max ? 8.0 : 10.0);
-            _windowFrame.CornerRadius = new CornerRadius(max ? 10.0 : 18.0);
-            _titleBar.CornerRadius = max ? new CornerRadius(10.0, 10.0, 0.0, 0.0) : new CornerRadius(18.0, 18.0, 0.0, 0.0);
+            _windowFrame.Cut = max ? 0.0 : 18.0;
             if (_maxBtn != null) _maxBtn.Tag = Geo(max ? IconRestore : IconMax);
         }
 

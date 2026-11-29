@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -28,16 +28,20 @@ namespace SucaiShaixuan
         private const int Chunk = 64 * 1024;
         private const string ClearedMark = "# 清空时间：";
         private const string Head =
-            "# 素材筛选器的筛选记忆：查过的视频按内容记在这里，挪了文件夹、改了名字也认得出来，不会重复查。\r\n" +
+            "# Bxe 的筛选记忆：查过的视频按内容记在这里，挪了文件夹、改了名字也认得出来，不会重复查。\r\n" +
             "# 每行：时间、结果、指纹、文件名、所在文件夹、查了什么、原因。不要手动改；要清空，在「筛选规则」里点「清空」。\r\n";
 
         private static readonly object Gate = new object();
         private static readonly Dictionary<string, MemEntry> ByFp = new Dictionary<string, MemEntry>();
+        // Full path -> fingerprint of the latest line about that path (whatever its result), like by_path in shaixuan.py.
+        private static readonly Dictionary<string, string> ByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, Tuple<long, DateTime, string>> FpCache =
             new Dictionary<string, Tuple<long, DateTime, string>>(StringComparer.OrdinalIgnoreCase);
         private static long _loadedLen = -1;
         private static DateTime _loadedWrite;
         private static DateTime _lastLook;
+        private static string _cleared = "";   // when 清空 was pressed (records from before it are not compared)
+        private static bool _unreadable;
 
         public static int Count
         {
@@ -76,6 +80,75 @@ namespace SucaiShaixuan
             catch
             {
                 return false;
+            }
+        }
+
+        // Same rule as replaced() in shaixuan.py: the engine checks a video again when the file at a path that
+        // 筛选记录.csv lists is not the one the record is about (another video under the same name). 保留 / 放回:
+        // 筛选记忆 knows that path with another size. 筛掉: the rejected one was moved away, and 筛选记忆 does
+        // not know the video standing there now (a known one was dragged back by hand and stays as it is).
+        public static bool IsReplaced(string fullPath, string result, string when)
+        {
+            try
+            {
+                var fi = new FileInfo(fullPath);
+                if (!fi.Exists) return false;
+                lock (Gate)
+                {
+                    Reload(false);
+                    if (_unreadable || BeforeClear(when)) return false;
+                    if (result == "保留" || result == "放回")
+                    {
+                        string key = PathKey(fullPath), fp;
+                        return key != null && ByPath.TryGetValue(key, out fp) &&
+                               !fp.StartsWith(fi.Length.ToString(CultureInfo.InvariantCulture) + "-", StringComparison.Ordinal);
+                    }
+                    if (result != "筛掉") return false;
+                }
+                string now = Fingerprint(fi);
+                lock (Gate)
+                {
+                    return !ByFp.ContainsKey(now);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static readonly string[] WhenFormats = { "yyyy-M-d H:mm:ss", "yyyy/M/d H:mm:ss", "yyyy-M-d H:mm", "yyyy/M/d H:mm" };
+
+        // Whether a record is from before 清空 (one whose time cannot be read counts as before), like before_clear().
+        private static bool BeforeClear(string when)
+        {
+            if (_cleared.Length == 0) return false;
+            DateTime w, c;
+            return !DateTime.TryParseExact((when ?? "").Trim(), WhenFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out w) ||
+                   !DateTime.TryParseExact(_cleared, WhenFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out c) || w <= c;
+        }
+
+        private static string PathKey(string path)
+        {
+            try
+            {
+                return Path.GetFullPath(path);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static string PathKey(string folder, string name)
+        {
+            try
+            {
+                return Path.GetFullPath(Path.Combine(folder, name));
+            }
+            catch
+            {
+                return null;
             }
         }
 
@@ -120,6 +193,7 @@ namespace SucaiShaixuan
             string fp = Compute(fi.FullName);
             lock (Gate)
             {
+                if (FpCache.Count > 50000) FpCache.Clear();   // a long session over huge folders: do not grow forever
                 FpCache[fi.FullName] = Tuple.Create(fi.Length, fi.LastWriteTimeUtc, fp);
             }
             return fp;
@@ -234,6 +308,9 @@ namespace SucaiShaixuan
             DateTime write = fi.Exists ? fi.LastWriteTimeUtc : DateTime.MinValue;
             if (len == _loadedLen && write == _loadedWrite) return;
             ByFp.Clear();
+            ByPath.Clear();
+            _cleared = "";
+            _unreadable = false;
             _loadedLen = len;
             _loadedWrite = write;
             if (!fi.Exists) return;
@@ -245,11 +322,13 @@ namespace SucaiShaixuan
             catch
             {
                 _loadedLen = -1;
+                _unreadable = true;
                 return;
             }
             foreach (string raw in text.Split('\n'))
             {
                 string line = raw.TrimEnd('\r');
+                if (line.StartsWith(ClearedMark, StringComparison.Ordinal)) _cleared = line.Substring(ClearedMark.Length).Trim();
                 if (line.Length == 0 || line[0] == '#') continue;
                 string[] p = line.Split('\t');
                 if (p.Length < 3 || p[2].Length == 0) continue;
@@ -270,6 +349,11 @@ namespace SucaiShaixuan
         {
             if (e.Result == "忘记") ByFp.Remove(e.Fp);
             else ByFp[e.Fp] = e;
+            if (e.Name.Length > 0)
+            {
+                string key = PathKey(e.Folder ?? "", e.Name);
+                if (key != null) ByPath[key] = e.Fp;
+            }
         }
     }
 }

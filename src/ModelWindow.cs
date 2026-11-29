@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
@@ -54,8 +54,10 @@ namespace SucaiShaixuan
             Background = Brushes.Transparent;
             ResizeMode = ResizeMode.NoResize;
             ShowInTaskbar = false;
-            FontFamily = new FontFamily("Microsoft YaHei");
+            FontFamily = UiFont;
             UseLayoutRounding = true;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            Theme.Ensure(this);
             BuildUi();
             Refresh();
             _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -68,16 +70,8 @@ namespace SucaiShaixuan
         private void BuildUi()
         {
             Style secondary = MainWindow.MakeSecondaryButtonStyle();
-            var root = new Grid { Background = SB(1, 255, 255, 255) };
-            var frame = new Border
-            {
-                Margin = new Thickness(12.0),
-                Background = Brushes.White,
-                CornerRadius = new CornerRadius(18.0),
-                BorderBrush = SB(CBorder),
-                BorderThickness = new Thickness(1.0),
-                Effect = Shadow(Color.FromRgb(110, 126, 150), 24.0, 0.0, 0.35)
-            };
+            var root = new Grid { Background = SB(1, 0, 0, 0) };
+            var frame = MainWindow.DialogFrame();
             root.Children.Add(frame);
             var g = new Grid();
             g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(52.0) });
@@ -85,10 +79,12 @@ namespace SucaiShaixuan
             frame.Child = g;
             Content = root;
 
-            var bar = new Grid { Background = Brushes.Transparent };
+            var bar = new Grid().Bg(K.Clear);
+            bar.Children.Add(new Border { Height = 1.0, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(18.0, 0.0, 18.0, 0.0) }.Bg(K.Line));
+            bar.Children.Add(new Border { Height = 1.0, Width = 120.0, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(18.0, 0.0, 0.0, 0.0) }.Bg(K.Accent));
             var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(20.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center };
-            head.Children.Add(MakeIcon(IconDownload, SB(CPrimary), 17.0));
-            head.Children.Add(new TextBlock { Text = "模型下载", FontSize = 16.0, FontWeight = FontWeights.Bold, Foreground = SB(CTextMain), Margin = new Thickness(9.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center });
+            head.Children.Add(MakeIcon(IconDownload, K.Accent, 17.0));
+            head.Children.Add(MainWindow.DialogTitle("模型下载"));
             bar.Children.Add(head);
             Button close = MainWindow.MakeWinButton(IconClose, true);
             close.HorizontalAlignment = HorizontalAlignment.Right;
@@ -100,18 +96,19 @@ namespace SucaiShaixuan
             g.Children.Add(bar);
 
             var form = new StackPanel { Margin = new Thickness(22.0, 0.0, 22.0, 20.0) };
-            form.Children.Add(new TextBlock { Text = "语音识别模型", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = SB(CPrimaryDeep), Margin = new Thickness(0.0, 4.0, 0.0, 8.0) });
+            form.Children.Add(MainWindow.SectionHead("语音识别模型", 14.0));
             foreach (ModelInfo m in ModelCatalog.All)
             {
                 var row = new Row { Model = m };
-                var box = new Border { Background = SB(CInputBg), CornerRadius = new CornerRadius(10.0), Padding = new Thickness(14.0, 7.0, 8.0, 7.0), Margin = new Thickness(0.0, 0.0, 0.0, 6.0) };
+                var box = new Chamfer { Cut = 8.0, Corners = Cuts.TopRight, BorderThickness = 1.0, Padding = new Thickness(14.0, 7.0, 8.0, 7.0), Margin = new Thickness(0.0, 0.0, 0.0, 6.0) }.Bg(K.Panel2);
+                box.SetResourceReference(Chamfer.BorderBrushProperty, K.Line);
                 var rg = new Grid();
                 foreach (double w in new[] { 76.0, 76.0, 76.0 }) rg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w) });
                 rg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
                 rg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                Cell(rg, 0, new TextBlock { Text = m.Id, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = SB(CTextMain) });
-                Cell(rg, 1, new TextBlock { Text = m.Note, FontSize = 12.0, Foreground = SB(CTextHint) });
-                Cell(rg, 2, new TextBlock { Text = ModelCatalog.Mb(m.TotalSize), FontSize = 12.5, Foreground = SB(CTextSub) });
+                Cell(rg, 0, new TextBlock { Text = m.Id, FontSize = 14.0, FontFamily = TechFont, FontWeight = FontWeights.SemiBold }.Fg(K.Text));
+                Cell(rg, 1, new TextBlock { Text = m.Note, FontSize = 12.0 }.Fg(K.TextHint));
+                Cell(rg, 2, new TextBlock { Text = ModelCatalog.Mb(m.TotalSize), FontSize = 12.5, FontFamily = TechFont }.Fg(K.TextSub));
                 row.Status = new TextBlock { FontSize = 12.5 };
                 Cell(rg, 3, row.Status);
                 row.Action = new Button { Height = 30.0, Width = 76.0, FontSize = 12.5, Style = secondary };
@@ -124,12 +121,12 @@ namespace SucaiShaixuan
 
             var pp = new StackPanel();
             _bar = new ProgressBar { Minimum = 0.0, Maximum = 1000.0, Style = MainWindow.MakeProgressBarStyle(8.0) };
-            _barText = new TextBlock { FontSize = 12.0, Foreground = SB(CTextSub), Margin = new Thickness(2.0, 7.0, 0.0, 0.0) };
+            _barText = new TextBlock { FontSize = 12.0, FontFamily = MonoFont, Margin = new Thickness(2.0, 7.0, 0.0, 0.0) }.Fg(K.TextSub);
             pp.Children.Add(_bar);
             pp.Children.Add(_barText);
             _progress = new Border { Margin = new Thickness(0.0, 10.0, 0.0, 0.0), Child = pp, Visibility = Visibility.Collapsed };
             form.Children.Add(_progress);
-            _error = new TextBlock { FontSize = 12.0, Foreground = SB(CDanger), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2.0, 8.0, 0.0, 0.0), Visibility = Visibility.Collapsed };
+            _error = new TextBlock { FontSize = 12.0, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2.0, 8.0, 0.0, 0.0), Visibility = Visibility.Collapsed }.Fg(K.Danger);
             form.Children.Add(_error);
             Grid.SetRow(form, 1);
             g.Children.Add(form);
@@ -161,27 +158,27 @@ namespace SucaiShaixuan
                 if (ModelCatalog.IsInstalled(id))
                 {
                     bool cur = id == _current;
-                    SetStatus(r, cur ? "正在使用" : "已下载", cur ? CKeep : CTextSub);
+                    SetStatus(r, cur ? "正在使用" : "已下载", cur ? K.Keep : K.TextSub);
                     SetAction(r, !cur && _allowUse ? "使用" : null, !busy);
                 }
                 else if (id == _failedId)
                 {
-                    SetStatus(r, "下载失败", CDanger);
+                    SetStatus(r, "下载失败", K.Danger);
                     SetAction(r, "重试", !busy);
                 }
                 else
                 {
                     bool partial = Directory.Exists(r.Model.DownloadDir);
-                    SetStatus(r, partial ? "没下完" : "未下载", CTextHint);
+                    SetStatus(r, partial ? "没下完" : "未下载", K.TextHint);
                     SetAction(r, partial ? "继续" : "下载", !busy);
                 }
             }
         }
 
-        private static void SetStatus(Row r, string text, Color c)
+        private static void SetStatus(Row r, string text, string colorKey)
         {
             r.Status.Text = text;
-            r.Status.Foreground = SB(c);
+            r.Status.SetResourceReference(TextBlock.ForegroundProperty, colorKey);
         }
 
         private static void SetAction(Row r, string text, bool enabled)
@@ -262,15 +259,15 @@ namespace SucaiShaixuan
             {
                 case "下载":
                     _barText.Text = pct + "%" + (_speed > 1024.0 ? " · " + Speed(_speed) + " · 还剩 " + Eta((total - done) / _speed) : "");
-                    SetStatus(row, "下载中 " + pct + "%", CPrimary);
+                    SetStatus(row, "下载中 " + pct + "%", K.Accent);
                     break;
                 case "校验":
                     _barText.Text = "正在校验…";
-                    SetStatus(row, "校验中", CPrimary);
+                    SetStatus(row, "校验中", K.Accent);
                     break;
                 default:
                     _barText.Text = "正在连接…";
-                    SetStatus(row, "连接中", CPrimary);
+                    SetStatus(row, "连接中", K.Accent);
                     break;
             }
         }
@@ -320,7 +317,7 @@ namespace SucaiShaixuan
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "规则保存不了：" + ex.Message, "模型下载", MessageBoxButton.OK, MessageBoxImage.Warning);
+                Dialog.Show(this, "规则保存不了：" + ex.Message, "模型下载", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             Refresh();
         }
@@ -332,7 +329,7 @@ namespace SucaiShaixuan
             if (_dl == null) return;
             e.Cancel = true;
             if (_closeWhenStopped) return;
-            var r = MessageBox.Show(this, "正在下载。关掉就停下了，已经下好的部分会留着，下次点「继续」接着下。\n\n要停下吗？", "模型下载", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            var r = Dialog.Show(this, "正在下载。关掉就停下了，已经下好的部分会留着，下次点「继续」接着下。\n\n要停下吗？", "模型下载", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (r != MessageBoxResult.Yes) return;
             _closeWhenStopped = true;
             Stop();

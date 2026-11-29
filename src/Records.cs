@@ -47,14 +47,25 @@ namespace SucaiShaixuan
             }
         }
 
+        private static readonly char[] Seps = { '\\', '/' };
+
+        // Split by hand: Path.GetFileName throws on characters a damaged 筛选记录.csv may hold.
         public string Name
         {
-            get { return Path.GetFileName(Rel); }
+            get
+            {
+                int i = Rel.LastIndexOfAny(Seps);
+                return i >= 0 ? Rel.Substring(i + 1) : Rel;
+            }
         }
 
         public string SubDir
         {
-            get { return Path.GetDirectoryName(Rel) ?? ""; }
+            get
+            {
+                int i = Rel.LastIndexOfAny(Seps);
+                return i > 0 ? Rel.Substring(0, i) : "";
+            }
         }
 
         public string ReasonText
@@ -94,8 +105,12 @@ namespace SucaiShaixuan
         // are one check that found several problems.
         public static List<Rec> Load(string folder)
         {
+            // Where each video's latest record stands in file order. A video checked again moves to the end;
+            // its older slot is just left behind (removing it from a list each time was quadratic, slow on
+            // a long record).
             var order = new List<Rec>();
             var latest = new Dictionary<string, Rec>(StringComparer.OrdinalIgnoreCase);
+            var slot = new Dictionary<Rec, int>();
             string p = PathOf(folder);
             if (!File.Exists(p)) return order;
             List<string[]> rows;
@@ -108,11 +123,13 @@ namespace SucaiShaixuan
                 return order;
             }
             Rec last = null;
+            char[] bad = Path.GetInvalidPathChars();
             for (int i = 1; i < rows.Count; i++)
             {
                 string[] r = rows[i];
-                if (r.Length < 3 || r[1].Length == 0) continue;
-                string time = r[0], rel = r[1], result = r[2];
+                if (r.Length < 3) continue;
+                string time = r[0], rel = Plain(r[1]), result = r[2];
+                if (rel.Length == 0 || rel.IndexOfAny(bad) >= 0) continue;   // not a file name (a damaged row)
                 Rec rec;
                 if (last != null && last.Time == time && last.Rel == rel && last.Result == result)
                 {
@@ -122,14 +139,16 @@ namespace SucaiShaixuan
                 {
                     rec = new Rec { Time = time, Rel = rel, Result = result };
                     Rec old;
-                    if (latest.TryGetValue(rel, out old)) order.Remove(old);
+                    if (latest.TryGetValue(rel, out old)) order[slot[old]] = null;
                     latest[rel] = rec;
+                    slot[rec] = order.Count;
                     order.Add(rec);
                     last = rec;
                 }
-                string reason = r.Length > 3 ? r[3] : "", hit = r.Length > 4 ? r[4] : "", at = r.Length > 5 ? r[5] : "";
+                string reason = r.Length > 3 ? Plain(r[3]) : "", hit = r.Length > 4 ? Plain(r[4]) : "", at = r.Length > 5 ? r[5] : "";
                 if (reason.Length > 0 || hit.Length > 0) rec.Hits.Add(new Hit { Reason = reason, Content = hit, At = at });
             }
+            order.RemoveAll(x => x == null);
             return order;
         }
 
@@ -197,6 +216,24 @@ namespace SucaiShaixuan
             return s.IndexOfAny(new[] { ',', '"', '\n', '\r' }) >= 0 ? "\"" + s.Replace("\"", "\"\"") + "\"" : s;
         }
 
+        // Excel reads a cell starting with = + - @ as a formula (「@用户名」 shows as #NAME?, and saving keeps
+        // that). An invisible character in front keeps it text: a zero-width space, or in a file Excel saved
+        // as GBK (which has none) a full-width space. Same as safe_cell() / plain_cell() in shaixuan.py.
+        private static readonly char[] FormulaStart = { '=', '+', '-', '@' };
+        private static readonly char ZeroWidth = (char)0x200B, WideSpace = (char)0x3000;
+
+        private static string Safe(string s, char pad)
+        {
+            s = s ?? "";
+            return s.Length > 0 && Array.IndexOf(FormulaStart, s[0]) >= 0 ? pad + s : s;
+        }
+
+        public static string Plain(string s)
+        {
+            s = s ?? "";
+            return s.Length > 1 && (s[0] == ZeroWidth || s[0] == WideSpace) && Array.IndexOf(FormulaStart, s[1]) >= 0 ? s.Substring(1) : s;
+        }
+
         // Appends rows; retries a few times because Excel or the engine may hold the file briefly.
         // A new file is UTF-8 with BOM (Excel opens it right); one that Excel saved as ANSI (GBK)
         // gets GBK lines, so it stays readable there.
@@ -205,9 +242,10 @@ namespace SucaiShaixuan
             string p = PathOf(folder);
             var sb = new StringBuilder();
             bool isNew = !File.Exists(p);
-            if (isNew) sb.Append(string.Join(",", Head.Select(Field))).Append("\r\n");
-            foreach (var r in rows) sb.Append(string.Join(",", r.Select(Field))).Append("\r\n");
             Encoding enc = isNew ? new UTF8Encoding(false) : Paths.EncodingOf(p);
+            char pad = enc.CodePage == 936 ? WideSpace : ZeroWidth;
+            if (isNew) sb.Append(string.Join(",", Head.Select(Field))).Append("\r\n");
+            foreach (var r in rows) sb.Append(string.Join(",", r.Select(c => Field(Safe(c, pad))))).Append("\r\n");
             byte[] data = (isNew ? new UTF8Encoding(true).GetPreamble() : new byte[0]).Concat(enc.GetBytes(sb.ToString())).ToArray();
             for (int attempt = 0; attempt < 6; attempt++)
             {
@@ -267,15 +305,19 @@ namespace SucaiShaixuan
             }
         }
 
+        public const string CsvLocked = "「" + FileName + "」写不进去，是不是用 Excel 打开着？";
+
         // Moves a rejected video back next to the others. Returns the new relative name, or throws
-        // with a message the user can read.
-        public static string Restore(string folder, Rec r)
+        // with a message the user can read. noted = false: moved, but 筛选记录.csv did not take the 放回
+        // row (open in Excel); 筛选记忆 still knows it as 放回, so it is not checked again anyway.
+        public static string Restore(string folder, Rec r, out bool noted)
         {
             string src = FindRejected(folder, r);
             if (src == null) throw new IOException("在「" + RejectDir + "」文件夹里找不到它，可能已经被挪走或删掉了。");
             string dst = Unique(Path.Combine(folder, r.Rel));
             try
             {
+                Directory.CreateDirectory(Path.GetDirectoryName(dst));   // its subfolder may be gone by now
                 File.Move(src, dst);
             }
             catch (IOException ex)
@@ -287,7 +329,7 @@ namespace SucaiShaixuan
             // Renamed because a file with the same name came back meanwhile: remember the new name
             // too, otherwise the next run would check (and maybe reject) it again.
             if (!string.Equals(rel, r.Rel, StringComparison.OrdinalIgnoreCase)) rows.Add(new[] { Now(), rel, "放回", "手动放回", "", "" });
-            Append(folder, rows);
+            noted = Append(folder, rows);
             // Put back by hand = this video is fine, also when it turns up in another folder later.
             Memory.Remember(dst, "放回", "手动放回");
             r.Moved = "";
@@ -295,13 +337,17 @@ namespace SucaiShaixuan
         }
 
         // The engine skips every file the report already lists, unless its latest row is 重查, and every
-        // file 筛选记忆 knows; so both have to forget it.
+        // file 筛选记忆 knows; so both have to forget it. A rejected one goes back first, unless an earlier
+        // try (that could not write the 重查 row) already put it back.
         public static void MarkRecheck(string folder, Rec r)
         {
             string rel = r.Rel;
-            if (r.Result == "筛掉") rel = Restore(folder, r);
-            Append(folder, new[] { new[] { Now(), rel, "重查", "手动要求重新检查", "", "" } });
+            bool noted = true;
+            if (r.Result == "筛掉" && (FindRejected(folder, r) != null || !File.Exists(Path.Combine(folder, rel)))) rel = Restore(folder, r, out noted);
+            bool ok = Append(folder, new[] { new[] { Now(), rel, "重查", "手动要求重新检查", "", "" } });
             Memory.Forget(Path.Combine(folder, rel));
+            // Without the 重查 row the engine still counts it as checked.
+            if (!ok || !noted) throw new IOException(CsvLocked + "关掉它再点一次「重新检查」。");
         }
     }
 }

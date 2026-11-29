@@ -24,11 +24,16 @@ namespace SucaiShaixuan
     {
         private static readonly string[] VideoExt = { ".mp4", ".mov", ".webm", ".m4v", ".mkv", ".flv" };
         private const int MaxLogChars = 120000;
+        private int _logLen;   // characters in _logBox
 
-        private Border _windowFrame;
+        private Chamfer _windowFrame;
+        private DropShadowEffect _windowGlow;
         private Border _titleBar;
         private Button _maxBtn;
-        private Ellipse _statusDot;
+        private Button _themeBtn;
+        private System.Windows.Controls.Primitives.Popup _themePopup;
+        private Shape _statusDot;
+        private string _stateKey;   // colour of the status dot (K.*), kept so a new 背景色 can redo its glow
         private TextBlock _headerStatus;
         private TextBox _folderBox;
         private TextBlock _folderInfo;
@@ -88,7 +93,7 @@ namespace SucaiShaixuan
         // How the last run ended (已完成 / 已停止 / 出错停止 + summary). Stays on the status card while
         // there is nothing new to check; cleared by another folder or the next run.
         private string _endTitle, _endSub;
-        private Color _endColor;
+        private string _endColor;
         private bool _endIsError;
         private bool _incomplete;   // runtime\ missing: stays on the status card, start stays disabled
         private string _currentRel;
@@ -110,6 +115,10 @@ namespace SucaiShaixuan
                 try { new Rules().Save(); } catch { }
             }
             _rules = Rules.Load();
+            if (Application.Current != null) Theme.Apply(_state.Theme);
+            else Theme.Ensure(this);
+            Theme.Changed += ApplyGlow;
+            Closed += (s, e) => Theme.Changed -= ApplyGlow;
             BuildStyles();
             BuildUi();
             WindowResizer.Enable(this, 10.0);
@@ -123,8 +132,10 @@ namespace SucaiShaixuan
             _watchCheck.Unchecked += (s, e) => UpdateAutoStopEnabled();
             _countdown = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _countdown.Tick += (s, e) => TickCountdown();
+            // A remembered folder that cannot be opened right now (USB drive not plugged in, network drive offline)
+            // stays in the box (marked 文件夹不存在); replacing it would lose it on the next close.
             string folder = _state.Folder;
-            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) folder = DefaultFolder();
+            if (string.IsNullOrEmpty(folder)) folder = DefaultFolder();
             _folderBox.Text = folder;
 
             _folderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -158,9 +169,9 @@ namespace SucaiShaixuan
                 _startBtn.IsEnabled = false;
                 _selfTestBtn.IsEnabled = false;
                 SetIdleState();
-                MessageBox.Show(this, missing, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
+                Dialog.Show(this, missing, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
             };
-            Log("素材筛选器 " + AppInfo.Version + " 已打开。");
+            Log(AppInfo.Name + " " + AppInfo.Version + " 已打开。");
             if (migrated != null) Log(migrated);
         }
 
@@ -249,16 +260,25 @@ namespace SucaiShaixuan
                 return;
             }
             bool recursive = _recCheck.IsChecked == true;
-            var done = new HashSet<string>(_all.Where(r => r.Result != "重查" && r.Result != "检查中").Select(r => r.Rel), StringComparer.OrdinalIgnoreCase);
+            var done = new Dictionary<string, Rec>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in _all)
+            {
+                if (r.Result != "重查" && r.Result != "检查中" && !done.ContainsKey(r.Rel)) done[r.Rel] = r;
+            }
             int rejected = _all.Count(r => r.Result == "筛掉");
             // Listing a big folder (with subfolders, or on a network drive) and reading fingerprints can take
             // a moment, so it runs off the UI thread. Videos this folder's record does not list may still be
-            // known to 筛选记忆 (checked in another folder, or renamed); those are not 待检查.
+            // known to 筛选记忆 (checked in another folder, or renamed); those are not 待检查. Videos it lists
+            // that were replaced by another video under the same name are (the engine checks them again).
             _infoRunning++;
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 var videos = ListVideos(folder, recursive);
-                var unknown = videos.Where(v => !done.Contains(v)).ToList();
+                var unknown = videos.Where(v =>
+                {
+                    Rec r;
+                    return !done.TryGetValue(v, out r) || Memory.IsReplaced(System.IO.Path.Combine(folder, v), r.Result, r.Time);
+                }).ToList();
                 int total = videos.Count;
                 if (unknown.Count > 0)
                 {
@@ -431,12 +451,16 @@ namespace SucaiShaixuan
         }
 
         // ---------------------------------------------------------------- state display
-        private void SetState(string title, string sub, Color dot)
+        private void SetState(string title, string sub, string dotKey)
         {
             _stateTitle.Text = title;
             _stateSub.Text = sub ?? "";
-            _statusDot.Fill = SB(dot);
-            ((DropShadowEffect)_statusDot.Effect).Color = dot;
+            if (_stateKey != dotKey)
+            {
+                _stateKey = dotKey;
+                _statusDot.SetResourceReference(Shape.FillProperty, dotKey);
+                ((DropShadowEffect)_statusDot.Effect).Color = Theme.ColorOf(dotKey);
+            }
         }
 
         private void SetIdleState()
@@ -447,11 +471,11 @@ namespace SucaiShaixuan
             _stageText.Text = "";
             if (_incomplete)
             {
-                SetState("软件文件不完整", "请重新完整解压一次压缩包", CDanger);
+                SetState("软件文件不完整", "请重新完整解压一次压缩包", K.Danger);
             }
             else if (Folder.Length == 0 || !Directory.Exists(Folder))
             {
-                SetState("选择视频文件夹", "", CSuccess);
+                SetState("选择视频文件夹", "", K.Keep);
             }
             else if (_endTitle != null && (_left == 0 || _endIsError))
             {
@@ -459,11 +483,11 @@ namespace SucaiShaixuan
             }
             else if (_left > 0)
             {
-                SetState("就绪", _left + " 个待检查", CSuccess);
+                SetState("就绪", _left + " 个待检查", K.Keep);
             }
             else
             {
-                SetState("就绪", "都查过了", CSuccess);
+                SetState("就绪", "都查过了", K.Keep);
             }
         }
 
@@ -472,7 +496,6 @@ namespace SucaiShaixuan
             _busy = busy;
             _startBtn.Style = (Style)Resources[busy ? "StopButton" : "PrimaryButton"];
             _startIcon.Data = Geo(busy ? IconStop : IconPlay);
-            _startIcon.Fill = busy ? SB(CDanger) : Brushes.White;
             _startText.Text = busy ? "停止筛选" : "开始筛选";
             _startBtn.IsEnabled = true;
             foreach (UIElement c in new UIElement[] { _folderBox, _frameCheck, _audioCheck, _watchCheck, _recCheck, _rulesBtn, _modelBtn, _selfTestBtn })
@@ -480,7 +503,7 @@ namespace SucaiShaixuan
                 c.IsEnabled = !busy && !_selfTesting;
             }
             UpdateAutoStopEnabled();
-            if (!busy) StopCountdown();
+            if (!busy) EndWaiting();
             _headerStatus.Text = busy ? "正在筛选" : "就绪";
             if (!busy) SetIdleState();
             UpdateActions();
@@ -491,8 +514,17 @@ namespace SucaiShaixuan
             string stamp = DateTime.Now.ToString("HH:mm:ss") + "  ";
             string line = stamp + (text ?? "").Replace("\n", "\n" + new string(' ', stamp.Length));
             Paths.AppendLog(DateTime.Now.ToString("yyyy-MM-dd ") + line);
-            if (_logBox.Text.Length > MaxLogChars) _logBox.Text = _logBox.Text.Substring(_logBox.Text.Length - MaxLogChars / 2);
-            _logBox.AppendText((_logBox.Text.Length > 0 ? "\n" : "") + line);
+            // TextBox.Text copies the whole buffer on every read: keep the length here instead.
+            if (_logLen > MaxLogChars)
+            {
+                string all = _logBox.Text;
+                int cut = all.IndexOf('\n', all.Length - MaxLogChars / 2);
+                _logBox.Text = cut >= 0 ? all.Substring(cut + 1) : all.Substring(all.Length - MaxLogChars / 2);
+                _logLen = _logBox.Text.Length;
+            }
+            string add = (_logLen > 0 ? "\n" : "") + line;
+            _logBox.AppendText(add);
+            _logLen += add.Length;
             if (_logBox.Visibility == Visibility.Visible) _logBox.ScrollToEnd();
             string last = (text ?? "").Split('\n')[0].Trim();
             if (last.Length > 0) _logLast.Text = last;
@@ -508,25 +540,32 @@ namespace SucaiShaixuan
                 _engine.Stop();
                 _startBtn.IsEnabled = false;
                 _startText.Text = "正在停止…";
-                SetState("正在停止", "", CRunning);
+                SetState("正在停止", "", K.Running);
                 Log("正在停止，当前这个视频查到一半会直接放弃……");
                 return;
             }
             string folder = Folder;
             if (folder.Length == 0 || !Directory.Exists(folder))
             {
-                MessageBox.Show(this, "先选一个存视频的文件夹。", AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
+                Dialog.Show(this, "先选一个存视频的文件夹。", AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
+            }
+            try
+            {
+                folder = System.IO.Path.GetFullPath(folder);   // "D:/素材" or a relative path typed by hand: one way of writing it
+            }
+            catch
+            {
             }
             if (_frameCheck.IsChecked != true && _audioCheck.IsChecked != true)
             {
-                MessageBox.Show(this, "「查画面」和「查语音」至少勾一个。", AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
+                Dialog.Show(this, "「查画面」和「查语音」至少勾一个。", AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             string missing = Paths.MissingPartsMessage();
             if (missing != null)
             {
-                MessageBox.Show(this, missing, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
+                Dialog.Show(this, missing, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
             _rules = Rules.Load();
@@ -535,7 +574,7 @@ namespace SucaiShaixuan
             {
                 if (ModelCatalog.Get(_rules.Model) != null)
                 {
-                    var r = MessageBox.Show(this, "语音模型「" + _rules.Model + "」还没下载（" + ModelCatalog.SizeText(_rules.Model) + "）。\n\n现在下载吗？下载完接着开始筛选。",
+                    var r = Dialog.Show(this, "语音模型「" + _rules.Model + "」还没下载（" + ModelCatalog.SizeText(_rules.Model) + "）。\n\n现在下载吗？下载完接着开始筛选。",
                         AppInfo.Name, MessageBoxButton.YesNo, MessageBoxImage.Question);
                     if (r != MessageBoxResult.Yes) return;
                     new ModelWindow(_rules.Model, _rules.Model, false) { Owner = this }.ShowDialog();
@@ -544,7 +583,7 @@ namespace SucaiShaixuan
                 else
                 {
                     // A model name typed into 设置.ini by hand: the engine downloads it on its own.
-                    var r = MessageBox.Show(this, "规则里写的语音模型「" + _rules.Model + "」软件里没有，开始后会联网下载。\n\n要继续吗？",
+                    var r = Dialog.Show(this, "规则里写的语音模型「" + _rules.Model + "」软件里没有，开始后会联网下载。\n\n要继续吗？",
                         AppInfo.Name, MessageBoxButton.YesNo, MessageBoxImage.Question);
                     if (r != MessageBoxResult.Yes) return;
                 }
@@ -564,7 +603,7 @@ namespace SucaiShaixuan
             _engine = new EngineRunner(Dispatcher)
             {
                 OnLog = Log,
-                OnReady = () => SetState("正在检查", "", CRunning),
+                OnReady = () => SetState("正在检查", "", K.Running),
                 OnQueue = n =>
                 {
                     _left = n;
@@ -572,9 +611,8 @@ namespace SucaiShaixuan
                     // Waiting for new videos and one turned up that is still being written.
                     if (_waitingNew && n > 0)
                     {
-                        StopCountdown();
-                        _waitingNew = true;
-                        SetState("等待新视频", "新视频正在下载", CPrimary);
+                        _countdown.Stop();
+                        SetState("等待新视频", "新视频正在下载", K.Accent);
                     }
                 },
                 OnFile = FileStarted,
@@ -595,11 +633,11 @@ namespace SucaiShaixuan
                     _headerStatus.Text = "等新视频";
                     ShowWaiting(stopIn, downloading);
                 },
-                OnFail = text => SetState("出错停止", text, CDanger),
+                OnFail = text => SetState("出错停止", text, K.Danger),
                 OnFinished = Finished
             };
             SetBusy(true);
-            SetState("正在加载识别组件", "", CRunning);
+            SetState("正在加载识别组件", "", K.Running);
             Log("开始筛选：" + folder);
             try
             {
@@ -618,7 +656,7 @@ namespace SucaiShaixuan
                 Log("启动识别失败：" + ex.Message);
                 _engine = null;
                 SetBusy(false);
-                SetState("启动识别失败", ex.Message, CDanger);
+                SetState("启动识别失败", ex.Message, K.Danger);
             }
         }
 
@@ -626,15 +664,15 @@ namespace SucaiShaixuan
         // stops by itself (stopIn < 0: 查完自动停止 is off, it waits until 停止 is pressed).
         private void ShowWaiting(int stopIn, int downloading)
         {
-            StopCountdown();
+            _countdown.Stop();
             _waitingNew = true;
             if (downloading > 0)
             {
-                SetState("等待新视频", "正在下载 " + downloading + " 个", CPrimary);
+                SetState("等待新视频", "正在下载 " + downloading + " 个", K.Accent);
             }
             else if (stopIn < 0)
             {
-                SetState("等待新视频", "", CPrimary);
+                SetState("等待新视频", "", K.Accent);
             }
             else
             {
@@ -648,15 +686,16 @@ namespace SucaiShaixuan
         {
             if (!_busy || _stopping)
             {
-                StopCountdown();
+                EndWaiting();
                 return;
             }
             int s = (int)Math.Ceiling((_stopAt - DateTime.Now).TotalSeconds);
             if (s <= 0) _countdown.Stop();
-            SetState("等待新视频", s > 0 ? string.Format("{0}:{1:00} 后自动停止", s / 60, s % 60) : "马上停止", CPrimary);
+            SetState("等待新视频", s > 0 ? string.Format("{0}:{1:00} 后自动停止", s / 60, s % 60) : "马上停止", K.Accent);
         }
 
-        private void StopCountdown()
+        // The engine is no longer waiting for new videos (it checks one, or the run ended).
+        private void EndWaiting()
         {
             if (_countdown != null) _countdown.Stop();
             _waitingNew = false;
@@ -664,13 +703,13 @@ namespace SucaiShaixuan
 
         private void FileStarted(string rel)
         {
-            StopCountdown();
+            EndWaiting();
             DropChecking();
             _currentRel = rel;
             _fileBar.Value = 0;
             _stageText.Text = "";
             _headerStatus.Text = "正在筛选";
-            SetState("正在检查", System.IO.Path.GetFileName(rel), CRunning);
+            SetState("正在检查", System.IO.Path.GetFileName(rel), K.Running);
             Upsert(new Rec { Rel = rel, Time = Report.Now(), Result = "检查中" });
         }
 
@@ -713,11 +752,11 @@ namespace SucaiShaixuan
             _engine = null;
             _stopping = false;
             _currentRel = null;
-            StopCountdown();
+            EndWaiting();
             string summary = "保留 " + _sessKept + " · 筛掉 " + _sessRejected + (_sessError > 0 ? " · 出错 " + _sessError : "") +
                              (_sessSkipped > 0 ? " · " + Rec.MemoReason + " " + _sessSkipped : "");
             bool any = _sessChecked + _sessRejected + _sessError + _sessSkipped > 0;
-            _endColor = CSuccess;
+            _endColor = K.Keep;
             _endIsError = !stopped && fail != null;
             if (stopped)
             {
@@ -728,7 +767,7 @@ namespace SucaiShaixuan
             {
                 _endTitle = "出错停止";
                 _endSub = fail;
-                _endColor = CDanger;
+                _endColor = K.Danger;
             }
             else
             {
@@ -779,7 +818,7 @@ namespace SucaiShaixuan
         {
             if (_busy && _engine != null)
             {
-                var r = MessageBox.Show(this, "正在筛选，确定要退出吗？\n当前这个视频查到一半会放弃，下次打开会接着查没查完的。",
+                var r = Dialog.Show(this, "正在筛选，确定要退出吗？\n当前这个视频查到一半会放弃，下次打开会接着查没查完的。",
                     AppInfo.Name, MessageBoxButton.YesNo, MessageBoxImage.Question);
                 if (r != MessageBoxResult.Yes)
                 {
@@ -816,7 +855,7 @@ namespace SucaiShaixuan
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "规则保存不了：" + ex.Message, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
+                Dialog.Show(this, "规则保存不了：" + ex.Message, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 
@@ -834,7 +873,7 @@ namespace SucaiShaixuan
             string missing = Paths.MissingPartsMessage();
             if (missing != null)
             {
-                MessageBox.Show(this, missing, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
+                Dialog.Show(this, missing, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
             _selfTesting = true;
@@ -848,7 +887,7 @@ namespace SucaiShaixuan
                 var failed = new List<string>();
                 foreach (var st in steps)
                 {
-                    Dispatcher.BeginInvoke(new Action(() => SetState("正在自检", st[1], CRunning)));
+                    Dispatcher.BeginInvoke(new Action(() => SetState("正在自检", st[1], K.Running)));
                     string output;
                     int code = RunCheck(st[0], out output);
                     string line = code == 0 ? "　　" + st[1] + "：正常" : "　　" + st[1] + "：没通过（代码 " + code + "）\n" + output;
@@ -862,18 +901,21 @@ namespace SucaiShaixuan
                     if (failed.Count == 0)
                     {
                         Log("识别组件全部正常。");
-                        SetState("组件正常", "", CSuccess);
+                        SetState("组件正常", "", K.Keep);
                     }
                     else
                     {
                         Log("没通过：" + string.Join("、", failed) + "。把软件重新解压一份再试；还不行就把「运行日志.txt」发给 Claude。");
-                        SetState("组件异常", string.Join("、", failed), CDanger);
+                        SetState("组件异常", string.Join("、", failed), K.Danger);
                     }
                 }));
             });
             t.IsBackground = true;
             t.Start();
         }
+
+        // How long one self-check may take (test tools shorten it).
+        internal static int SelfTestTimeoutMs = 180000;
 
         private static int RunCheck(string name, out string output)
         {
@@ -883,15 +925,19 @@ namespace SucaiShaixuan
                 using (var p = Process.Start(psi))
                 {
                     p.StandardInput.Close();
-                    var err = p.StandardError.ReadToEndAsync();
-                    string o = p.StandardOutput.ReadToEnd();
-                    if (!p.WaitForExit(180000))
+                    // Both pipes are read in the background: a check that hangs keeps them open, and reading one
+                    // here would wait forever instead of giving up (自检 would never finish).
+                    var outText = p.StandardOutput.ReadToEndAsync();
+                    var errText = p.StandardError.ReadToEndAsync();
+                    if (!p.WaitForExit(SelfTestTimeoutMs))
                     {
                         try { p.Kill(); } catch { }
-                        output = "超过 3 分钟没反应";
+                        output = SelfTestTimeoutMs >= 60000 ? "超过 " + SelfTestTimeoutMs / 60000 + " 分钟没反应" : "超过 " + SelfTestTimeoutMs / 1000 + " 秒没反应";
+                        Paths.AppendLog("---- 检查 " + name + "：" + output + "，已结束它 ----");
                         return -1;
                     }
-                    string all = (o + "\n" + err.Result).Trim();
+                    p.WaitForExit();   // also waits for the pipe reads
+                    string all = (outText.Result + "\n" + errText.Result).Trim();
                     var lines = all.Split('\n');
                     output = string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8)).Select(x => "　　　　" + x.TrimEnd()));
                     if (p.ExitCode != 0) Paths.AppendLog("---- 检查 " + name + " 的输出 ----\n" + all);
@@ -920,13 +966,13 @@ namespace SucaiShaixuan
             string folder = Folder;
             if (folder.Length == 0 || !Directory.Exists(folder))
             {
-                MessageBox.Show(this, "先选一个存视频的文件夹。", AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
+                Dialog.Show(this, "先选一个存视频的文件夹。", AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             string dir = rejected ? System.IO.Path.Combine(folder, Report.RejectDir) : folder;
             if (!Directory.Exists(dir))
             {
-                MessageBox.Show(this, "还没有被筛掉的视频。", AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
+                Dialog.Show(this, "还没有被筛掉的视频。", AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             ShellOpen(dir, false);
@@ -943,7 +989,7 @@ namespace SucaiShaixuan
             string path = Report.FullPath(BusyFolder(), r);
             if (!File.Exists(path))
             {
-                MessageBox.Show(this, "找不到这个视频了，可能已经被挪走或删掉：\n" + path, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
+                Dialog.Show(this, "找不到这个视频了，可能已经被挪走或删掉：\n" + path, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             ShellOpen(path, false);
@@ -1020,12 +1066,14 @@ namespace SucaiShaixuan
             if (sel.Count == 0 || _busy) return;
             string folder = Folder;
             var errors = new List<string>();
-            int ok = 0;
+            int ok = 0, unnoted = 0;
             foreach (var r in sel)
             {
                 try
                 {
-                    string rel = Report.Restore(folder, r);
+                    bool noted;
+                    string rel = Report.Restore(folder, r, out noted);
+                    if (!noted) unnoted++;
                     var now = new Rec { Rel = rel, Time = Report.Now(), Result = "放回" };
                     Replace(r, now);
                     ok++;
@@ -1036,10 +1084,11 @@ namespace SucaiShaixuan
                 }
             }
             if (ok > 0) Log("放回了 " + ok + " 个视频，以后不会再查它们。");
+            if (unnoted > 0) Log("其中 " + unnoted + " 个没记进「" + Report.FileName + "」（是不是用 Excel 打开着？）；筛选记忆记着，以后照样不会再查。");
             RefreshFolderInfo();
             if (errors.Count > 0)
             {
-                MessageBox.Show(this, "有 " + errors.Count + " 个没放回去：\n\n" + string.Join("\n", errors.Take(8)), AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
+                Dialog.Show(this, "有 " + errors.Count + " 个没放回去：\n\n" + string.Join("\n", errors.Take(8)), AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 
@@ -1049,7 +1098,7 @@ namespace SucaiShaixuan
             if (sel.Count == 0 || _busy) return;
             int rejected = sel.Count(r => r.Result == "筛掉");
             string msg = "选中的 " + sel.Count + " 个视频，下次点「开始筛选」时会重新检查。" + (rejected > 0 ? "\n其中 " + rejected + " 个筛掉的会先放回原文件夹。" : "") + "\n\n确定吗？";
-            if (MessageBox.Show(this, msg, AppInfo.Name, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            if (Dialog.Show(this, msg, AppInfo.Name, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             string folder = Folder;
             var errors = new List<string>();
             foreach (var r in sel)
@@ -1068,7 +1117,7 @@ namespace SucaiShaixuan
             Log("标记了 " + (sel.Count - errors.Count) + " 个视频要重新检查。");
             if (errors.Count > 0)
             {
-                MessageBox.Show(this, "有 " + errors.Count + " 个没标上：\n\n" + string.Join("\n", errors.Take(8)), AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
+                Dialog.Show(this, "有 " + errors.Count + " 个没标上：\n\n" + string.Join("\n", errors.Take(8)), AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 
@@ -1084,7 +1133,7 @@ namespace SucaiShaixuan
                 {
                     if (!File.Exists(path) && !Directory.Exists(path))
                     {
-                        MessageBox.Show(this, "还没有这个文件：\n" + path, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
+                        Dialog.Show(this, "还没有这个文件：\n" + path, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
                         return;
                     }
                     Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });

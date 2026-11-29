@@ -1,4 +1,4 @@
-<h1 align="center">素材筛选器</h1>
+<h1 align="center">Bxe（素材筛选器）</h1>
 
 <p align="center">
   自动检查下载好的视频素材：画面文字识别 · 语音识别 · 筛掉带抖音号、水印和报价的视频 · 解压即用
@@ -13,12 +13,13 @@
 </p>
 
 收集来的视频素材里，有些画面上带着别人的抖音号、平台水印，或者字幕、口播里报了价格，不能直接用。
-素材筛选器逐个检查文件夹里的视频，把这几种挪到「已筛掉」文件夹，没问题的留在原地；
+Bxe 逐个检查文件夹里的视频，把这几种挪到「已筛掉」文件夹，没问题的留在原地；
 每个视频查了什么、为什么筛掉、在第几秒出现，都记在「筛选记录.csv」里。筛掉的只是挪走，不会删除。
 
 Windows 桌面程序，Python 运行环境、识别组件和语音模型都随包附带，不用安装、不用联网，完全在本机识别。
 
-当前版本 **v2.3**，各版本的变化见 [更新记录](CHANGELOG.md)。
+当前版本 **v3.0**，各版本的变化见 [更新记录](CHANGELOG.md)。v3.0 起程序改名叫 Bxe（以前叫「素材筛选器」），
+从旧版本换过来时筛选记忆、筛选规则和上次选的文件夹会自动带过来。
 
 ## 它筛什么
 
@@ -28,8 +29,9 @@ Windows 桌面程序，Python 运行环境、识别组件和语音模型都随�
 | 画面：价格 | 字幕里写了价格：¥19.9、9.9元、到手价、券后、只要39.9 | 同上 |
 | 语音：价格 | 口播里说了价格：「只要九块九」「十九块钱两条」「一百多块钱」 | 语音识别后按价格说法匹配 |
 
-关键词、看画面的间隔、文字识别的可信度、语音模型都可以在「筛选规则」里改。
-「元旦」「到手3天」「直降50%」「拍下2件」这类不是价格的说法不会被误筛。
+关键词、排除词、看画面的间隔、文字识别的可信度、语音模型都可以在「筛选规则」里改。
+「元旦」「到手3天」「直降50%」「拍下2件」这类不是价格的说法不会被误筛；关键词只是别的词的一部分时也不算
+（「实现价值」里的「现价」、「100块积木」里的「块」）。
 
 ## 功能
 
@@ -40,11 +42,12 @@ Windows 桌面程序，Python 运行环境、识别组件和语音模型都随�
 - **模型下载**：随包带 small 语音模型，还可以下载 tiny / base / medium，带进度、断点续传、下完校验，线路自动选最快的。
 - **快**：画面和语音同时查，按 CPU 核数自动分配，只解码需要的画面，几秒内没变的字不重复认。12 代 i5 笔记本上 3 个 30 秒的 1080P 视频约 27 秒查完。
 - **稳**：某个视频检查时识别组件崩了，软件不会关，把这个视频标成「出错」后接着查；「组件自检」逐项试运行；「筛选记录.csv」用 Excel 改过也能读。
-- **换版本不丢东西**：新版第一次打开时自动把旧版本的筛选记忆、筛选规则和上次选的文件夹带过来。
+- **换版本不丢东西**：新版第一次打开时自动把旧版本（包括改名前的「素材筛选器」）的筛选记忆、筛选规则和上次选的文件夹带过来。
+- **背景色**：标题栏右上角六种配色随时切换，筛选进行中也能换；关键词框可以「展开」成大窗口一行一个词地改。
 
 ## 下载
 
-到 [Releases](https://github.com/lxk7-ui/VideoMaterialFilter/releases) 下载 `VideoMaterialFilter-v2.3-win64.zip`（约 600MB，其中语音模型 460MB），完整解压后双击「素材筛选器」文件夹里的 `素材筛选器.exe`。
+到 [Releases](https://github.com/lxk7-ui/VideoMaterialFilter/releases) 下载 `VideoMaterialFilter-v3.0-win64.zip`（约 600MB，其中语音模型 460MB），完整解压后双击「Bxe」文件夹里的 `Bxe.exe`。
 
 - **系统要求**：64 位 Windows 10 / 11。
 - 整个文件夹可以放在任何位置（路径里有中文也没关系），也可以拷到别的电脑。请整体解压 / 拷贝，不要只复制 exe。
@@ -75,7 +78,7 @@ Windows 桌面程序，Python 运行环境、识别组件和语音模型都随�
 ## 它是怎么搭起来的
 
 ```
-素材筛选器.exe（C# / WPF）  ──启动、发指令、读结果──▶  runtime\python\python.exe  runtime\app\shaixuan.py
+Bxe.exe（C# / WPF）        ──启动、发指令、读结果──▶  runtime\python\python.exe  runtime\app\shaixuan.py
        界面、检查记录、筛选记忆、                         识别引擎：PyAV 解码 → RapidOCR 认画面上的字
        规则、模型下载、版本迁移                                    faster-whisper 识别语音 → 按规则判断
 ```
@@ -86,12 +89,13 @@ Windows 桌面程序，Python 运行环境、识别组件和语音模型都随�
 
 ## 从源码构建
 
-需要 Windows 10/11 x64、[.NET SDK](https://dotnet.microsoft.com/download)（用它自带的 Roslyn 编译器）、.NET Framework 4.7.1 引用程序集，以及打包运行环境用的 [uv](https://docs.astral.sh/uv/)。
+需要 Windows 10/11 x64、[.NET SDK](https://dotnet.microsoft.com/download)（用它自带的 Roslyn 编译器）以及打包运行环境用的 [uv](https://docs.astral.sh/uv/)。
+有 .NET Framework 4.7.1 引用程序集就用它编译，没有时用 Windows 自带的 .NET Framework 4.x。
 
 ```powershell
 git clone https://github.com/lxk7-ui/VideoMaterialFilter.git
 cd VideoMaterialFilter
-pwsh build.ps1                         # 只编译界面程序 -> bin\素材筛选器.exe
+pwsh build.ps1                         # 只编译界面程序 -> bin\Bxe.exe
 ```
 
 打包完整的便携版（第一次要准备 Python 和语音模型）：
@@ -100,10 +104,10 @@ pwsh build.ps1                         # 只编译界面程序 -> bin\素材筛�
 uv python install 3.11.15                                              # runtime.ps1 从 %APPDATA%\uv\python 取这个 Python
 pwsh tools\dl-model.ps1 -Out ..\_build\models\faster-whisper-small     # 语音模型 small（约 460MB）
 pwsh tools\dl-wheels.ps1 -Out ..\_build\wheels                         # 可选：先把大的依赖包下到本地
-pwsh package.ps1 -Version v2.3
+pwsh package.ps1 -Version v3.0
 ```
 
-`package.ps1` 依次调用 `build.ps1` 和 `runtime.ps1`，在源码文件夹旁边的 `视频素材工具_v2\素材筛选器\` 里组装出便携文件夹，并打成 `素材筛选器_<版本>_便携版.zip`（输出位置可用 `-OutRoot` 改）。
+`package.ps1` 依次调用 `build.ps1` 和 `runtime.ps1`，在源码文件夹旁边的 `视频素材工具_v2\Bxe\` 里组装出便携文件夹，并打成 `Bxe_<版本>_便携版.zip`（输出位置可用 `-OutRoot` 改）。
 `runtime.ps1` 做的事：复制一份独立的 Python、按 [requirements-lock.txt](requirements-lock.txt) 装好依赖、带上 VC++ 运行库和语音模型、删掉用不到的部分、预编译全部 `.py`。
 
 ## 项目结构
@@ -115,6 +119,8 @@ src/            界面程序源码（C#，WPF 界面全部用代码搭建）
   Records.cs / Memory.cs   筛选记录.csv 的读写、筛选记忆
   Rules*.cs / Models.cs / ModelWindow.cs   筛选规则、语音模型的下载与校验
   Migrate.cs          换新版本时把旧版本的记忆和规则带过来
+  Theme.cs / Chamfer.cs   六种配色（随时切换）、切角面板和按钮
+  Dialog.cs / WordEditor.cs   提示框、关键词「展开」编辑窗口
 engine/         识别引擎 shaixuan.py 和默认筛选规则 设置.ini
 package/        随发布包分发的文件：使用说明、默认规则、桌面快捷方式脚本
 tools/          准备打包用的语音模型和依赖包的下载脚本

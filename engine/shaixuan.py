@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-素材筛选器 识别引擎
+Bxe（视频素材筛选）识别引擎
 检查文件夹里的视频：画面里有抖音号/抖音水印、画面字幕写了价格、语音里说了价格，
 就挪到「已筛掉」文件夹，并在「筛选记录.csv」里写明原因和出现的时间点。
 
-界面在 素材筛选器.exe 里，这个文件只负责识别。窗口程序这样启动它：
+界面在 Bxe.exe 里，这个文件只负责识别。窗口程序这样启动它：
     python shaixuan.py --worker -      任务参数放在环境变量 SUCAI_JOB 里（JSON）
 识别进程把进度一行一行写到标准输出，每行是「类型<Tab>内容」：
     LOG 文字 / QUEUE {"todo":n} / FILE 相对路径 / PROG {"stage":"画面","pct":37}
@@ -28,6 +28,7 @@ os.environ.setdefault('HF_HUB_DISABLE_XET', '1')
 import re
 import csv
 import io
+import errno
 import json
 import math
 import time
@@ -41,23 +42,30 @@ import configparser
 from datetime import datetime
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-# 运行环境和语音模型所在的文件夹（窗口程序会设好）
-HOME_DIR = os.environ.get('SUCAI_HOME') or APP_DIR
-# 设置和运行日志放在软件根目录，和 素材筛选器.exe 在一起
+# 运行环境和语音模型所在的文件夹（窗口程序会设好）。没设的话（直接运行这个文件）按软件包的样子找：
+# 本文件在 runtime\app，模型在 runtime\models；不然会以为没带模型，又去下载一份到别处
+_PKG_HOME = os.path.dirname(APP_DIR)
+HOME_DIR = os.environ.get('SUCAI_HOME') or (
+    _PKG_HOME if os.path.isdir(os.path.join(_PKG_HOME, 'models')) else APP_DIR)
+# 设置和运行日志放在软件根目录，和 Bxe.exe 在一起
 DATA_DIR = os.environ.get('SUCAI_DATA') or APP_DIR
 CONFIG_PATH = os.path.join(DATA_DIR, '设置.ini')
 LOG_PATH = os.path.join(DATA_DIR, '运行日志.txt')
 MEMORY_PATH = os.path.join(DATA_DIR, '筛选记忆.txt')
 MODEL_DIR = os.path.join(HOME_DIR, 'models')
 VIDEO_EXT = ('.mp4', '.mov', '.webm', '.m4v', '.mkv', '.flv')
-# 浏览器、下载软件边下边写的临时文件：这些文件在变大，说明还在下载，先不自动停止
-DOWNLOAD_EXT = ('.crdownload', '.part', '.partial', '.download', '.downloading', '.tmp', '.xltd', '.td',
-                '.aria2', '.!ut', '.!qb', '.opdownload', '.bc!')
+# 浏览器、下载软件边下边写的临时文件：这些文件在变大，说明还在下载，先不自动停止。
+# .crswap：浏览器直接往选好的文件夹里存（插件的「存到指定文件夹」）时，先建一个空的「视频名.mp4」，
+# 内容写在「视频名.mp4.crswap」里，下完才换过去；火狐也是空的「视频名.mp4」加「视频名.mp4.part」
+DOWNLOAD_EXT = ('.crdownload', '.crswap', '.part', '.partial', '.download', '.downloading', '.tmp', '.xltd',
+                '.td', '.aria2', '.!ut', '.!qb', '.opdownload', '.bc!', '.fdmdownload')
+# 空文件一直没动静多久就先不等它（还会再查：它一变就重新看）。开发测试时可以改短
+EMPTY_WAIT = float(os.environ.get('SUCAI_EMPTY_WAIT') or 60)
 REJECT_DIR = '已筛掉'
 REPORT_NAME = '筛选记录.csv'
 REPORT_HEAD = ['检查时间', '文件', '结果', '原因', '命中内容', '出现位置']
 
-DEFAULT_INI = """; 素材筛选器设置。一般在软件里点「筛选规则」改就行，也可以直接改这个文件。
+DEFAULT_INI = """; Bxe 设置。一般在软件里点「筛选规则」改就行，也可以直接改这个文件。
 ; 多个词用英文逗号隔开。
 
 [画面]
@@ -74,6 +82,11 @@ DEFAULT_INI = """; 素材筛选器设置。一般在软件里点「筛选规则�
 ; 画面字幕和语音里出现这些词，就算说了价格
 ; 「¥19.9」「9.9元」「九块九」「十九块钱」「只要39.9」这类说法程序会自动识别，不用写在这里
 价格关键词 = 价格,价钱,到手价,券后,原价,现价,售价,特价,秒杀价,活动价,优惠价,多少钱,几块钱
+
+[排除]
+; 关键词碰巧是这些词的一部分时不算（抖音关键词、价格关键词都管）。
+; 比如写了「价值」，「实现价值」「独特价值」里的现价、特价就不算价格
+排除词 = 价值,券后面
 
 [语音]
 ; 语音识别模型：tiny / base / small / medium。越大越准，也越慢
@@ -102,9 +115,10 @@ def _yes(s):
 
 def _num(s, default):
     try:
-        return float(str(s).strip())
+        v = float(str(s).strip())
     except (TypeError, ValueError):
         return default
+    return v if math.isfinite(v) else default   # 「nan」「inf」当没填
 
 
 class Config:
@@ -115,7 +129,8 @@ class Config:
                     f.write(DEFAULT_INI)
             except OSError:
                 pass
-        cp = configparser.ConfigParser(interpolation=None)
+        # strict=False：手改设置时同一项写了两遍，用后面那个（和窗口里一样），不会整个文件都不认
+        cp = configparser.ConfigParser(interpolation=None, strict=False)
         cp.optionxform = str
         cp.read_string(DEFAULT_INI)
         for enc in ('utf-8-sig', 'gbk'):  # 用记事本另存为 ANSI 也能读
@@ -128,9 +143,10 @@ class Config:
 
         self.douyin_words = [norm(w).lower() for w in _split_words(cp.get('画面', '抖音关键词'))]
         self.check_at = _yes(cp.get('画面', '查@用户名'))
-        self.interval = max(0.2, _num(cp.get('画面', '间隔秒数'), 1.0))
+        self.interval = min(30.0, max(0.2, _num(cp.get('画面', '间隔秒数'), 1.0)))   # 和窗口里能填的一样
         self.min_score = min(0.99, max(0.0, _num(cp.get('画面', '可信度'), 0.6)))
         self.price_words = [norm(w) for w in _split_words(cp.get('价格', '价格关键词'))]
+        self.ignore_words = [norm(w) for w in _split_words(cp.get('排除', '排除词'))]
         self.model = (cp.get('语音', '模型') or 'small').strip()
         self.audio_douyin = _yes(cp.get('语音', '也查抖音关键词'))
         self.stop_early = _yes(cp.get('其他', '找到就停'))
@@ -150,8 +166,12 @@ def norm(t):
 
 
 _C = '[零一二两三四五六七八九十百千万]'
-_NOT_PRICE = '(?![旦素宵件头状]|复始)'  # 元旦、元素、一块头、一元复始……不是价格
+_NOT_PRICE = '(?![旦素宵件头状气]|复始)'  # 元旦、元素、一块头、一元复始、元气……不是价格
 _ABOUT = '[多来余几]?'                  # 一百多块、二十来块、十几块
+# 「块」当「个」讲：100块积木、1000块拼图、20块装、十二块腹肌。只看「块」后面紧跟着的东西，
+# 「块钱」不受影响；后面跟的是能当价格读的（20块地摊货、20块蛋糕）不放进来
+_NOT_PIECE = ('(?!(?<=块)(?:装|腹肌|肌肉|积木|拼图|瓷砖|砖|石头|玻璃|木板|木头|地板|地砖|磁铁|磁贴|'
+              '毛巾|香皂|肥皂|电池|屏幕|巧克力|饼干|橡皮|手表|奖牌|金牌|拼板))')
 # 「只要39.9」「到手39.9」：这些词后面跟着数，没写「元」也是价格。
 # 数后面紧跟着天、件、%、折这类的不算（到手3天、直降50%、拍下2件、秒杀1000单）
 _TRIGGER = ('(?:只要|只需|仅需|仅要|仅售|只卖|才卖|才要|低至|直降|立减|到手|秒杀|拍下|折后|'
@@ -163,10 +183,10 @@ PRICE_PATTERNS = [re.compile(p) for p in [
     r'¥\s?\d',                                                    # ¥19.9
     r'\d+(?:\.\d+)?\s?%s\s?(?:元|圆)' % _ABOUT + _NOT_PRICE,       # 9.9元、100多元
     r'\d+(?:\.\d+)?\s?%s\s?块钱' % _ABOUT,                         # 19块钱、100多块钱
-    r'\d+\.\d+\s?块',                                              # 9.9块
-    r'\d{2,}\s?%s\s?块' % _ABOUT + _NOT_PRICE,                     # 19块、100多块
+    r'\d+\.\d+\s?块',                                              # 9.9块（带小数的「块」都是钱）
+    r'\d{2,}\s?%s\s?块' % _ABOUT + _NOT_PRICE + _NOT_PIECE,        # 19块、100多块
     r'(?:\d|%s)\s?块\s?(?:\d|%s)(?!\s?块)' % (_C, _C),              # 九块九、19块9（排除「一块一块」）
-    r'%s{2,}\s?%s\s?(?:元|块钱|块)' % (_C, _ABOUT) + _NOT_PRICE,    # 十九块、二十元、一百多块钱
+    r'%s{2,}\s?%s\s?(?:元|块钱|块)' % (_C, _ABOUT) + _NOT_PRICE + _NOT_PIECE,   # 十九块、二十元、一百多块钱
     r'%s\s?%s\s?(?:元|块钱)' % (_C, _ABOUT) + _NOT_PRICE,           # 九块钱、五元、十几块钱
     r'%s+点%s+\s?(?:元|块钱|块)' % (_C, _C),                        # 三十九点九元
     r'(?:\d|%s)\s?毛\s?(?:钱|\d|%s)' % (_C, _C),                     # 九毛九、五毛钱
@@ -193,33 +213,53 @@ def _sure(confs, a, b, need):
     return not vals or sum(vals) / len(vals) >= need
 
 
-def _first(text, confs, need, words, patterns):
-    """第一个够把握的命中：先找关键词，再找写法"""
+def _ignored(text, a, b, ignore):
+    """命中的 text[a:b] 其实是别的词的一部分：有个排除词在这里出现，和命中的字重叠、又比它多出字来
+    （「实现价值」里的「现价」：排除词「价值」占了「价」，还多出「值」）。
+    整个落在命中里面的排除词不管，免得把关键词本身排除掉"""
+    for w in ignore:
+        n = len(w)
+        i = text.find(w, max(0, a - n + 1))
+        while 0 <= i < b:
+            if i < a or i + n > b:
+                return True
+            i = text.find(w, i + 1)
+    return False
+
+
+def _first(text, confs, need, words, patterns, ignore=()):
+    """第一个够把握、又不是别的词一部分的命中：先找关键词，再找写法"""
     for w in words:
         if not w:
             continue
         i = text.find(w)
         while i >= 0:
-            if _sure(confs, i, i + len(w), need):
+            if _sure(confs, i, i + len(w), need) and not _ignored(text, i, i + len(w), ignore):
                 return w
             i = text.find(w, i + 1)
     for p in patterns:
         for m in p.finditer(text):
-            if _sure(confs, m.start(), m.end(), need):
+            if _sure(confs, m.start(), m.end(), need) and not _ignored(text, m.start(), m.end(), ignore):
                 return m.group()
     return None
 
 
+def _ignore_words(cfg, low=False):
+    words = getattr(cfg, 'ignore_words', ())   # 旧的测试脚本自己拼的设置里没有这一项
+    return [w.lower() for w in words] if low else words
+
+
 def find_douyin(text, cfg, confs=None):
     low = ''.join(c.lower()[0] for c in text)   # 一个字一个字转小写，长度不变，和每个字的把握对得上
-    hit = _first(low, confs, cfg.min_score, cfg.douyin_words, ())
+    hit = _first(low, confs, cfg.min_score, cfg.douyin_words, (), _ignore_words(cfg, True))
     if hit:
         return hit
-    return _first(text, confs, cfg.min_score, (), DOUYIN_PATTERNS + ([AT_PATTERN] if cfg.check_at else []))
+    return _first(text, confs, cfg.min_score, (), DOUYIN_PATTERNS + ([AT_PATTERN] if cfg.check_at else []),
+                  _ignore_words(cfg))
 
 
 def find_price(text, cfg, confs=None):
-    return _first(text, confs, cfg.min_score, cfg.price_words, PRICE_PATTERNS)
+    return _first(text, confs, cfg.min_score, cfg.price_words, PRICE_PATTERNS, _ignore_words(cfg))
 
 
 def join_lines(lines):
@@ -733,9 +773,19 @@ def video_duration(box, vs):
     return 0.0
 
 
+def frame_turns(frame):
+    """画面要逆时针转几个 90 度才是正的。手机竖着拍的视频，画面常常是横着存的，另外记一个「播放时转 90 度」：
+    不转过来，字是躺着的，文字识别认不出来（v2.3.1）"""
+    try:
+        return int(round(float(getattr(frame, 'rotation', 0) or 0) / 90.0)) % 4
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def iter_frames(path, interval):
-    """每隔 interval 秒取一帧，返回 (秒, 总时长, 画面, 缩略图)"""
+    """每隔 interval 秒取一帧，返回 (秒, 总时长, 画面, 缩略图)。画面已经按视频里记的方向转正"""
     import av
+    import numpy as np
     with av.open(path) as box:
         vs = next((s for s in box.streams if s.type == 'video'), None)
         if vs is None:
@@ -757,6 +807,9 @@ def iter_frames(path, interval):
             k = min(1.0, 1280.0 / max(w, h))
             img = frame.reformat(width=max(2, int(w * k) // 2 * 2), height=max(2, int(h * k) // 2 * 2),
                                  format='bgr24').to_ndarray()
+            turns = frame_turns(frame)
+            if turns:
+                img = np.ascontiguousarray(np.rot90(img, turns))
             thumb = frame.reformat(width=96, height=96, format='gray').to_ndarray()
             yield t, total, img, thumb
 
@@ -778,29 +831,30 @@ def check_frames(path, cfg, pool, halt, prog):
             if halt.is_set() or done.is_set():
                 continue
             t, img = job
+            # 这一帧不管哪里出错都只记下来：这个线程要是退出了，没人取帧，看画面那边会一直等下去
             try:
                 lines = ocr(img, cfg.min_score, reuse, t)
+                if not lines:
+                    continue
+                text, confs = join_lines(lines)
+                with lock:
+                    for reason, finder in (('画面有抖音号', find_douyin), ('画面写了价格', find_price)):
+                        hit = finder(text, cfg, confs)
+                        if hit and (reason not in found or t < found[reason][1]):
+                            found[reason] = (hit, t)
+                    if found and (cfg.stop_early or len(found) == 2):
+                        done.set()
+                        if cfg.stop_early:
+                            halt.found.set()
             except Exception as e:
                 errors.append(e)
-                continue
-            if not lines:
-                continue
-            text, confs = join_lines(lines)
-            with lock:
-                for reason, finder in (('画面有抖音号', find_douyin), ('画面写了价格', find_price)):
-                    hit = finder(text, cfg, confs)
-                    if hit and (reason not in found or t < found[reason][1]):
-                        found[reason] = (hit, t)
-                if found and (cfg.stop_early or len(found) == 2):
-                    done.set()
-                    if cfg.stop_early:
-                        halt.found.set()
 
     workers = [threading.Thread(target=work, args=(o,), daemon=True) for o in pool.engines]
     for w in workers:
         w.start()
     frames = iter_frames(path, cfg.interval)
     prev, last_ocr = None, -999.0
+    broken = None
     try:
         for t, total, img, thumb in frames:
             if halt.is_set() or done.is_set():
@@ -813,12 +867,16 @@ def check_frames(path, cfg, pool, halt, prog):
                 continue
             prev, last_ocr = cur, t
             jobs.put((t, img))
+    except Exception as e:
+        broken = e   # 视频读到一半坏了（没下完整之类）：前面已经看到的问题照样算数
     finally:
         frames.close()
         for _ in workers:
             jobs.put(None)
         for w in workers:
             w.join()
+    if broken is not None and not found:
+        raise broken
     if errors and not found:
         raise errors[0]
     prog('画面', 100, True)
@@ -887,19 +945,42 @@ def check_video(path, cfg, pool, asr, stop, log, prog):
 
 
 # ---------------------------------------------------------------- 文件夹处理
-def list_videos(folder, recursive):
-    out = []
-    if recursive:
-        for root, dirs, files in os.walk(folder):
-            dirs[:] = [d for d in dirs if d != REJECT_DIR and not d.startswith('.')]
-            for f in files:
-                if f.lower().endswith(VIDEO_EXT):
-                    out.append(os.path.relpath(os.path.join(root, f), folder))
-    else:
-        for f in os.listdir(folder):
-            if f.lower().endswith(VIDEO_EXT) and os.path.isfile(os.path.join(folder, f)):
-                out.append(f)
-    return sorted(out)
+def _files(folder, recursive):
+    """文件夹里的文件 (相对路径, DirEntry)，recursive 时连子文件夹（「已筛掉」和 . 开头的不看）。
+    文件夹本身打不开时报错（OSError），里面哪个子文件夹打不开就跳过它"""
+    pending = ['']
+    while pending:
+        sub = pending.pop()
+        try:
+            it = os.scandir(os.path.join(folder, sub) if sub else folder)
+        except OSError:
+            if not sub:
+                raise
+            continue
+        with it:
+            for e in it:
+                rel = os.path.join(sub, e.name) if sub else e.name
+                try:
+                    if e.is_dir():
+                        if recursive and e.name != REJECT_DIR and not e.name.startswith('.') and not e.is_symlink():
+                            pending.append(rel)
+                    elif e.is_file():
+                        yield rel, e
+                except OSError:
+                    continue
+
+
+def scan_videos(folder, recursive):
+    """文件夹里的视频 -> (大小, 修改时间)。大小和时间是列文件夹时顺带拿到的，只用来看「变没变」"""
+    out = {}
+    for rel, e in _files(folder, recursive):
+        if e.name.lower().endswith(VIDEO_EXT):
+            try:
+                st = e.stat()
+            except OSError:
+                continue
+            out[rel] = (st.st_size, st.st_mtime_ns)
+    return out
 
 
 def is_stable(path):
@@ -946,6 +1027,33 @@ def file_encoding(path):
     return 'utf-8'
 
 
+_FORMULA = ('=', '+', '-', '@')
+_PADS = (chr(0x200b), chr(0x3000))   # 零宽空格（UTF-8 的记录）/ 全角空格（被 Excel 存成 GBK 的记录，GBK 里没有零宽空格）
+
+
+def safe_cell(s, pad):
+    """Excel 打开 CSV 时，把 = + - @ 开头的格子当成公式：「@用户名」显示成 #NAME?，存一下就真变了。
+    前面加一个看不见的字符，Excel 就当成普通文字。读的时候去掉（plain_cell，窗口里的 Report 也一样）"""
+    s = '' if s is None else str(s)
+    return pad + s if s[:1] in _FORMULA else s
+
+
+def plain_cell(s):
+    s = s or ''
+    return s[1:] if s[:1] in _PADS and s[1:2] in _FORMULA else s
+
+
+def _when(s):
+    """筛选记录、筛选记忆里的时间（被 Excel 另存过的也认：2026/11/7 21:30）；认不出来是 None"""
+    s = (s or '').strip()
+    for f in ('%Y-%m-%d %H:%M:%S', '%Y/%m/%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y/%m/%d %H:%M'):
+        try:
+            return datetime.strptime(s, f)
+        except ValueError:
+            continue
+    return None
+
+
 def load_done(folder):
     """记录里有的视频都算查过了；最后一条是「重查」（在软件里点了重新检查）的除外。
     返回 {相对路径: (结果, 检查时间)}，都是这个视频最近的一条"""
@@ -955,7 +1063,7 @@ def load_done(folder):
         return done
     try:
         for row in csv.DictReader(io.StringIO(read_text(p), newline='')):
-            res, rel = row.get('结果'), row.get('文件') or ''
+            res, rel = row.get('结果'), plain_cell(row.get('文件'))
             if res in ('保留', '筛掉', '出错', '放回'):
                 done[rel] = (res, row.get('检查时间') or '')
             elif res == '重查':
@@ -969,12 +1077,13 @@ def write_report(folder, rows, log):
     p = os.path.join(folder, REPORT_NAME)
     new = not os.path.exists(p)
     enc = 'utf-8-sig' if new else file_encoding(p)
+    pad = _PADS[1] if enc == 'gbk' else _PADS[0]
     try:
         with open(p, 'a', encoding=enc, errors='replace', newline='') as f:
             w = csv.writer(f)
             if new:
                 w.writerow(REPORT_HEAD)
-            w.writerows(rows)
+            w.writerows([[safe_cell(c, pad) for c in r] for r in rows])
         return True
     except PermissionError:
         log('　　「%s」被 Excel 打开着，写不进记录。关掉它，下一个视频会一起补上。' % REPORT_NAME)
@@ -985,18 +1094,37 @@ def write_report(folder, rows, log):
 
 
 def move_to_reject(folder, rel):
+    """挪进旁边的「已筛掉」文件夹（同名的加编号）。只改名、不复制：视频正被播放器打开着就挪不动，
+    这时直接报错（原来先复制一份再删原文件，删不掉时「已筛掉」里会多出一份一样的）"""
     src = os.path.join(folder, rel)
     dst_dir = os.path.join(os.path.dirname(src), REJECT_DIR)
     os.makedirs(dst_dir, exist_ok=True)
     name = os.path.basename(src)
     base, ext = os.path.splitext(name)
-    dst = os.path.join(dst_dir, name)
-    i = 1
-    while os.path.exists(dst):
-        dst = os.path.join(dst_dir, '%s (%d)%s' % (base, i, ext))
-        i += 1
-    shutil.move(src, dst)
-    return dst
+    for i in range(10000):
+        dst = os.path.join(dst_dir, name if i == 0 else '%s (%d)%s' % (base, i, ext))
+        if os.path.lexists(dst):
+            continue
+        try:
+            os.rename(src, dst)
+            return dst
+        except FileExistsError:
+            continue  # 刚好有同名的冒出来
+        except OSError as e:
+            # 「已筛掉」在另一个盘上（被做成了链接）才需要复制；复制完原文件删不掉，就把复制的删掉
+            if getattr(e, 'winerror', None) != 17 and e.errno != errno.EXDEV:
+                raise
+            shutil.copy2(src, dst)
+            try:
+                os.unlink(src)
+            except OSError:
+                try:
+                    os.unlink(dst)
+                except OSError:
+                    pass
+                raise
+            return dst
+    raise OSError('「%s」里同名的视频太多了' % REJECT_DIR)
 
 
 # ---------------------------------------------------------------- 筛选记忆
@@ -1004,7 +1132,7 @@ def move_to_reject(folder, rel):
 # 所以换个地方也认得出来。窗口程序（Memory.cs）读写同一个文件、算同一种指纹，改的时候两边一起改。
 FP_CHUNK = 64 * 1024
 MEMORY_FIELDS = ('time', 'result', 'fp', 'name', 'folder', 'checks', 'reason')
-MEMORY_HEAD = ('# 素材筛选器的筛选记忆：查过的视频按内容记在这里，挪了文件夹、改了名字也认得出来，不会重复查。\r\n'
+MEMORY_HEAD = ('# Bxe 的筛选记忆：查过的视频按内容记在这里，挪了文件夹、改了名字也认得出来，不会重复查。\r\n'
                '# 每行：时间、结果、指纹、文件名、所在文件夹、查了什么、原因。不要手动改；要清空，在「筛选规则」里点「清空」。\r\n')
 CLEARED_MARK = '# 清空时间：'
 
@@ -1031,6 +1159,11 @@ def fingerprint_or_none(path):
         return None
 
 
+def _pkey(path):
+    """比路径用：大小写、斜杠方向、多余的 . 都不算"""
+    return os.path.normcase(os.path.normpath(path))
+
+
 def settled(path):
     """看着已经下载完了：不是空文件，最近 5 秒没变过。和 is_stable 不同，这里不等"""
     try:
@@ -1046,7 +1179,7 @@ class Memory:
     def __init__(self, path=MEMORY_PATH):
         self.path = path
         self.by_fp = {}
-        self.by_path = {}   # 完整路径（小写）-> 指纹，补记旧记录时少读几次文件
+        self.by_path = {}   # 完整路径（_pkey）-> 这个位置上最近一次记的指纹
         self.cleared = ''   # 上次清空的时间：比这早的筛选记录不往回补
         self.broken = False
         try:
@@ -1071,15 +1204,21 @@ class Memory:
         else:
             self.by_fp[e['fp']] = e
         if e['name']:
-            self.by_path[os.path.join(e['folder'], e['name']).lower()] = e['fp']
+            self.by_path[_pkey(os.path.join(e['folder'], e['name']))] = e['fp']
 
     def get(self, fp):
         return self.by_fp.get(fp)
 
-    def knows_path(self, path, size):
-        """这个位置上、这么大的文件已经记过了"""
-        fp = self.by_path.get(path.lower(), '')
-        return fp.startswith('%d-' % size) and fp in self.by_fp
+    def fp_at(self, path):
+        """这个位置上最近一次记的指纹（不管当时是什么结果），没记过是 None"""
+        return self.by_path.get(_pkey(path))
+
+    def before_clear(self, when):
+        """这条记录是不是点「清空」以前的（时间认不出来的也当以前的）"""
+        if not self.cleared:
+            return False
+        w, c = _when(when), _when(self.cleared)
+        return w is None or c is None or w <= c
 
     def add(self, fp, result, path, checks='', reason='', when=None):
         e = {'time': when or datetime.now().strftime('%Y-%m-%d %H:%M:%S'), 'result': result, 'fp': fp,
@@ -1130,31 +1269,43 @@ def memo_note(entry, path):
 
 
 def downloads_in(folder, recursive):
-    """文件夹里边下边写的临时文件（浏览器的 .crdownload 之类）-> 大小"""
+    """文件夹里边下边写的临时文件（浏览器的 .crdownload 之类）-> (大小, 修改时间)。
+    大小一个个去读：正在写的文件，列文件夹时看到的大小可能还是旧的"""
     out = {}
-    for root, dirs, files in os.walk(folder):
-        dirs[:] = [d for d in dirs if d != REJECT_DIR and not d.startswith('.')] if recursive else []
-        for f in files:
-            if f.lower().endswith(DOWNLOAD_EXT):
-                p = os.path.join(root, f)
+    try:
+        for rel, e in _files(folder, recursive):
+            if e.name.lower().endswith(DOWNLOAD_EXT):
                 try:
-                    out[os.path.relpath(p, folder)] = os.stat(p).st_size
+                    st = os.stat(os.path.join(folder, rel))
                 except OSError:
-                    pass
+                    continue
+                out[rel] = (st.st_size, st.st_mtime_ns)
+    except OSError:
+        pass
     return out
 
 
+def beside(rel, dl, now=None):
+    """视频旁边名字是「视频名.xxx」的下载临时文件里，10 分钟内还动过的（再早的是以前没下完扔下的）。
+    有的话这个视频还没下完：火狐、浏览器存到选好的文件夹时，先建一个空的视频文件，内容写在旁边；
+    有的下载软件直接往视频里写，旁边放一个「视频名.aria2」记进度"""
+    now = time.time() if now is None else now
+    pre = rel.lower() + '.'
+    return {k: v for k, v in dl.items() if k.lower().startswith(pre) and now - v[1] / 1e9 < 600}
+
+
 def backfill(folder, records, memory):
-    """筛选记录里保留了、筛选记忆里还没有的视频（比如旧版本查过的）补记进去，以后挪走了也认得出来。
-    点过「清空」的话，清空以前的记录不补。返回补了几个"""
+    """筛选记录里保留了、筛选记忆里还没记过这个位置的视频（旧版本查过的）补记进去，以后挪走了也认得出来。
+    点过「清空」的话，清空以前的记录不补。记过这个位置的不补：那里现在要是换成了别的视频，
+    补进去就成了「没查过却算通过」。返回补了几个"""
     added = 0
     for rel, (res, when) in records.items():
-        if res not in ('保留', '放回') or (memory.cleared and when <= memory.cleared):
+        if res not in ('保留', '放回') or memory.before_clear(when):
             continue
         path = os.path.join(folder, rel)
+        if memory.fp_at(path):
+            continue
         try:
-            if memory.knows_path(path, os.path.getsize(path)):
-                continue
             fp = fingerprint(path)
         except OSError:
             continue  # 视频已经不在这儿了
@@ -1163,8 +1314,33 @@ def backfill(folder, records, memory):
     return added
 
 
+def replaced(folder, records, vids, memory):
+    """筛选记录里记着、但这个位置上现在已经是另一个视频的（挪走以后又下了个同名的），返回相对路径。
+    保留、放回的：筛选记忆里记着这个位置上那个视频的大小，现在大小不一样了就是换了；
+    筛掉的：原来那个已经挪进了「已筛掉」，这里又有了同名的，筛选记忆里没有它的指纹就是新的
+    （有的话多半是手动从「已筛掉」拖回来的，和以前一样不再查）。
+    筛选记忆读不了、或者是点「清空」以前的记录，没法比，照旧不查"""
+    out = []
+    if memory.broken:
+        return out
+    for rel, (res, when) in records.items():
+        st = vids.get(rel)
+        if st is None or memory.before_clear(when):
+            continue
+        path = os.path.join(folder, rel)
+        if res in ('保留', '放回'):
+            fp = memory.fp_at(path)
+            if fp and not fp.startswith('%d-' % st[0]):
+                out.append(rel)
+        elif res == '筛掉':
+            fp = fingerprint_or_none(path)
+            if fp and memory.get(fp) is None:
+                out.append(rel)
+    return sorted(out)
+
+
 def run_folder(folder, opts, engines, stop, log, emit_ev):
-    """opts: frame/audio/watch/recursive；engines: dict 放 ocr/asr（懒加载，重复使用）"""
+    """opts: frame/audio/watch/auto_stop/recursive；engines: dict 放 ocr/asr（懒加载，重复使用）"""
     cfg = Config()
     workers, threads, asr_threads = cpu_plan(opts['frame'])
     if opts['frame'] and engines.get('ocr') is None:
@@ -1179,6 +1355,7 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
 
     records = load_done(folder)
     done = set(records)
+    last = {rel: res for rel, (res, _) in records.items()}   # 每个位置上最近一次的结果
     memory = Memory()
     if memory.broken:
         log('「筛选记忆.txt」读不了，这次先不用筛选记忆。')
@@ -1189,9 +1366,13 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
     checks = '+'.join(name for name, on in (('画面', opts['frame']), ('语音', opts['audio'])) if on)
     pending_rows = []
     kept = rejected = remembered = 0
-    waiting = {}   # 还没下载完的视频 -> (第一次看到它没下完的时间, 当时的大小, 大小最后一次变化的时间)
+    waiting = {}   # 还没下载完的视频 -> (第一次看到它没下完的时间, 当时的样子, 最后一次变化的时间)
+    # 处理过的视频当时的样子 (大小, 修改时间)，挪走了的是 None。之后变了（换成了同名的新视频、刚下完），
+    # 等它不再变了重新看一遍。第一次打开文件夹时填上
+    seen = None
+    vids = {}
     announced_wait = False
-    folder_lost = False
+    lost_since = None   # 文件夹从什么时候起打不开
     last_todo = -1
     # 查完自动停止：查完以后文件夹 idle_secs 秒没有动静（没有新视频，也没有正在变大的下载文件）就结束
     auto_stop = bool(opts.get('auto_stop'))
@@ -1199,6 +1380,25 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
     idle_since = None   # 从什么时候起没有动静
     idle_seen = None    # 上次看到的文件夹样子：(视频, 下载中的临时文件和大小)
     idle_shown = None   # 上次告诉窗口的等待状态，变了才再告诉
+
+    def settle(rel, result, st):
+        """这个视频这次处理完了。result：这个位置上的结果（先不等了的是 None）；st：它现在的样子，挪走了是 None"""
+        done.add(rel)
+        last[rel] = result
+        seen[rel] = st
+
+    def same_file(rel, path):
+        """处理过的视频变了以后，是不是还是原来那个：内容和筛选记忆里这个位置记的一样（只是被碰了一下），
+        或者是筛掉以后又被手动拖回来的（和以前一样不再查）。不是的话要重新查"""
+        if memory.broken:
+            return False
+        fp = fingerprint_or_none(path)
+        if not fp:
+            return False
+        entry = memory.get(fp)
+        if entry is None:
+            return False
+        return memory.fp_at(path) == fp or (entry['result'] == '筛掉' and last.get(rel) == '筛掉')
 
     def from_memory(rel, fp):
         """筛选记忆里有这个视频，就按 memory_action 处理。返回 True 表示处理完了，不用再查"""
@@ -1235,41 +1435,65 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
                 pending_rows.append([now, rel, '出错', why, '', ''])
                 result['result'] = '出错'
         result['items'] = [{'reason': why, 'hit': note, 'at': ''}]
-        done.add(rel)
+        settle(rel, result['result'], None if result['moved'] else vids.get(rel))
         emit_ev('RESULT', json.dumps(result, ensure_ascii=False))
         return True
 
-    def still_waiting(rel, path):
-        """还没下载完的视频要不要接着等。一直是空文件超过 1 分钟、或者等了半小时还没下完的，不再等"""
+    def still_waiting(rel, path, near):
+        """还没下载完的视频要不要接着等（near：旁边正在写的下载临时文件）。一直是空文件、旁边也没有动静，
+        超过 1 分钟的；或者等了半小时还没下完的：先不等了，它之后再变会重新查"""
         now = time.time()
         try:
             size = os.path.getsize(path)
         except OSError:
             size = -1
-        first, last_size, changed = waiting.get(rel, (now, size, now))
-        if size != last_size:
+        look = (size, tuple(sorted(near.items())))
+        first, last_look, changed = waiting.get(rel, (now, look, now))
+        if look != last_look:
             changed = now
-        waiting[rel] = (first, size, changed)
-        if size <= 0 and now - changed > 60:
+        waiting[rel] = (first, look, changed)
+        if size <= 0 and now - changed > EMPTY_WAIT:
             return False
         return now - first < 1800
 
     while not stop.is_set():
         try:
-            videos = list_videos(folder, opts['recursive'])
-            todo = [v for v in videos if v not in done]
+            vids = scan_videos(folder, opts['recursive'])
         except OSError as e:
             # 网络盘、移动硬盘暂时断开：自动检查模式下等它恢复，不直接停掉
             if not opts['watch']:
                 raise
-            if not folder_lost:
+            now = time.time()
+            if lost_since is None:
                 log('视频文件夹暂时打不开（%s），等它恢复后接着查……' % str(e)[:60])
-                folder_lost = True
+                lost_since = now
+            elif auto_stop and now - lost_since >= max(idle_secs, 60.0):
+                # 查完自动停止：一直打不开也是没有新视频，不一直等下去（窗口里显示「出错停止」和原因）
+                raise RuntimeError('视频文件夹一直打不开（%s）' % str(e)[:80])
             stop.wait(5)
             continue
-        if folder_lost:
+        if lost_since is not None:
             log('视频文件夹又能打开了，接着查。')
-            folder_lost = False
+            lost_since = None
+        if seen is None:
+            again = replaced(folder, records, vids, memory)
+            if again:
+                done.difference_update(again)
+                log('%d 个视频换成了同名的新视频（和筛选记录里记的不是同一个），这次照常检查：%s'
+                    % (len(again), '、'.join(again[:3]) + ('……' if len(again) > 3 else '')))
+            seen = {rel: vids.get(rel) for rel in done}
+        # 处理过的视频变了：等它不再变了，不是原来那个（同名的新视频、刚下完的）就重新查
+        for rel in [r for r in done if r in vids and vids[r] != seen.get(r)]:
+            path = os.path.join(folder, rel)
+            if not settled(path):
+                continue
+            if same_file(rel, path):
+                seen[rel] = vids[rel]
+            else:
+                done.discard(rel)
+                log('「%s」变了（换成了同名的新视频，或者刚下完），重新检查。' % rel)
+        videos = sorted(vids)
+        todo = [v for v in videos if v not in done]
         # 先和筛选记忆对一遍，之前查过的不用排队。还在下载的先不管，下完了下面检查前会再对一次
         hits = 0
         for rel in todo:
@@ -1290,12 +1514,12 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
                 break
             now = time.time()
             dl = downloads_in(folder, opts['recursive'])
-            seen = (frozenset(videos), dl)
+            look = (frozenset(vids.items()), dl)   # 视频（连大小和修改时间）和下载中的临时文件
             # 正在下载：下载中的临时文件新出现了，或者比上次看到时变大了
             growing = sum(1 for k, s in dl.items() if idle_seen is None or idle_seen[1].get(k) != s)
-            if idle_since is None or seen != idle_seen:
+            if idle_since is None or look != idle_seen:
                 idle_since = now
-            idle_seen = seen
+            idle_seen = look
             if not announced_wait:
                 if auto_stop:
                     wait_text = '%s没有新视频就自动停止' % (
@@ -1323,18 +1547,22 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
         idle_since = idle_seen = idle_shown = None
         emit_ev('QUEUE', json.dumps({'todo': len(todo)}))
 
+        dl = downloads_in(folder, opts['recursive'])
         handled = 0
         for rel in todo:
             if stop.is_set():
                 break
             path = os.path.join(folder, rel)
-            if not is_stable(path):
-                if not still_waiting(rel, path):
-                    log('跳过（文件一直是空的，或者一直在变化）：%s' % rel)
-                    done.add(rel)
+            near = beside(rel, dl)
+            if near or not is_stable(path):
+                if not still_waiting(rel, path, near):
+                    log('先跳过（一直是空文件，或者一直在变化）：%s。它之后再有变化，会重新检查。' % rel)
+                    waiting.pop(rel, None)
+                    settle(rel, None, vids.get(rel))
                 continue  # 还在下载，下一轮再查
             waiting.pop(rel, None)
             handled += 1
+            st0 = vids.get(rel)
             fp = fingerprint_or_none(path)
             if fp and from_memory(rel, fp):
                 if write_report(folder, pending_rows, log):
@@ -1353,7 +1581,7 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
                 sys.stderr.write('检查 %s 出错：\n%s\n' % (rel, traceback.format_exc()))
                 log('　　出错了，跳过：%s' % str(e)[:80])
                 pending_rows.append([now, rel, '出错', str(e)[:200], '', ''])
-                done.add(rel)
+                settle(rel, '出错', st0)
                 result.update(result='出错', items=[{'reason': str(e)[:200], 'hit': '', 'at': ''}])
                 emit_ev('RESULT', json.dumps(result, ensure_ascii=False))
                 emit_ev('DONE', rel)
@@ -1368,7 +1596,7 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
                     log('　　要筛掉，但挪不动（是不是正在播放？），请手动处理：%s' % e)
                     why = '要筛掉但挪不动：' + '、'.join(found)
                     pending_rows.append([now, rel, '出错', why, '', ''])
-                    done.add(rel)
+                    settle(rel, '出错', st0)
                     result.update(result='出错', items=[{'reason': why, 'hit': '', 'at': ''}])
                     emit_ev('RESULT', json.dumps(result, ensure_ascii=False))
                     emit_ev('DONE', rel)
@@ -1381,6 +1609,7 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
                     result['items'].append({'reason': reason, 'hit': hit, 'at': fmt_t(sec)})
                 if fp:
                     memory.add(fp, '筛掉', result['moved'], checks, '、'.join(found))
+                settle(rel, '筛掉', None)
             else:
                 kept += 1
                 log('　　保留（用时 %d 秒）' % (time.time() - t0))
@@ -1388,7 +1617,7 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
                 result['result'] = '保留'
                 if fp:
                     memory.add(fp, '保留', path, checks)
-            done.add(rel)
+                settle(rel, '保留', st0)
             if write_report(folder, pending_rows, log):
                 pending_rows = []
             emit_ev('RESULT', json.dumps(result, ensure_ascii=False))
@@ -1396,7 +1625,7 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
 
         if not opts['watch']:
             # 单次模式：还在下载的文件等一下再查
-            left = [v for v in list_videos(folder, opts['recursive']) if v not in done]
+            left = [v for v in scan_videos(folder, opts['recursive']) if v not in done]
             if not left:
                 break
             stop.wait(2)
@@ -1469,8 +1698,9 @@ def _use_fake_engines():
     def fake_check(path, cfg, ocr, asr, stop, log, prog):
         name = os.path.basename(path)
         if 'crash' in name:
-            import ctypes
-            ctypes.string_at(0)  # 模拟识别组件崩溃
+            # 模拟识别组件崩溃：进程直接没了，窗口看到的退出代码和真崩溃一样（0xC0000005）。
+            # 不能用 ctypes 读空地址：Windows 上 ctypes 会把它接住，变成普通的出错，进程还活着
+            os._exit(0xC0000005 - (1 << 32))   # 参数是有符号的 32 位整数
         steps = 10 if 'slow' in name else 4
         for i in range(steps):
             if stop.is_set():
@@ -1568,5 +1798,5 @@ if __name__ == '__main__':
         except Exception:
             traceback.print_exc()
             sys.exit(2)
-    print('这是素材筛选器的识别引擎，请双击「素材筛选器.exe」打开软件。')
+    print('这是 Bxe 的识别引擎，请双击「Bxe.exe」打开软件。')
     sys.exit(1)

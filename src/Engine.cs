@@ -305,7 +305,20 @@ namespace SucaiShaixuan
             }
         }
 
+        // Each worker's Process object holds OS handles; a long watch run with restarts would pile them up.
         private void Exited(Process p, int code)
+        {
+            try
+            {
+                OnExited(p, code);
+            }
+            finally
+            {
+                try { p.Dispose(); } catch { }
+            }
+        }
+
+        private void OnExited(Process p, int code)
         {
             if (p != _proc) return;
             TryDelete(_stopFile);
@@ -329,8 +342,22 @@ namespace SucaiShaixuan
                 if (_crashes <= MaxCrash)
                 {
                     if (OnLog != null) OnLog("自动重新启动识别，接着查后面的视频……");
-                    Spawn();
-                    return;
+                    try
+                    {
+                        Spawn();
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        // python.exe gone (an antivirus took it, say): end the run instead of staying busy
+                        // with nothing running, where 停止 would do nothing.
+                        Running = false;
+                        string cause = ex.Message.Trim().TrimEnd('。', '.');
+                        if (OnLog != null) OnLog("识别组件重新启动不了：" + cause + "。把软件重新解压一份再试。");
+                        FailText = "识别组件重新启动不了（" + cause + "）";
+                        Finish(false);
+                        return;
+                    }
                 }
                 if (OnLog != null) OnLog("连续崩溃太多次，先停下了。把「运行日志.txt」发给 Claude。");
                 FailText = "识别组件连续崩溃（代码 " + codeText + "）";

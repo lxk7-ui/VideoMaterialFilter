@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -14,9 +14,12 @@ namespace SucaiShaixuan
     {
         public const string DefaultDouyin = "抖音号,抖音ID,抖音,douyin";
         public const string DefaultPrice = "价格,价钱,到手价,券后,原价,现价,售价,特价,秒杀价,活动价,优惠价,多少钱,几块钱";
+        // A keyword that is only part of one of these words does not count (实现价值 → not 现价).
+        public const string DefaultIgnore = "价值,券后面";
         public static readonly string[] Models = { "tiny", "base", "small", "medium" };
 
         public string DouyinWords = DefaultDouyin;
+        public string IgnoreWords = DefaultIgnore;
         public bool CheckAt = true;
         public double Interval = 1.0;
         public double MinScore = 0.6;
@@ -65,6 +68,7 @@ namespace SucaiShaixuan
                 case "画面/间隔秒数": Interval = Num(val, 1.0); break;
                 case "画面/可信度": MinScore = Num(val, 0.6); break;
                 case "价格/价格关键词": PriceWords = val; break;
+                case "排除/排除词": IgnoreWords = val; break;
                 case "语音/模型": if (val.Length > 0) Model = val; break;
                 case "语音/也查抖音关键词": AudioDouyin = Yes(val); break;
                 case "其他/找到就停": StopEarly = Yes(val); break;
@@ -78,7 +82,8 @@ namespace SucaiShaixuan
             var d = new Rules();
             return SplitWords(DouyinWords).SequenceEqual(SplitWords(d.DouyinWords)) && CheckAt == d.CheckAt &&
                    Interval == d.Interval && MinScore == d.MinScore &&
-                   SplitWords(PriceWords).SequenceEqual(SplitWords(d.PriceWords)) && Model == d.Model &&
+                   SplitWords(PriceWords).SequenceEqual(SplitWords(d.PriceWords)) &&
+                   SplitWords(IgnoreWords).SequenceEqual(SplitWords(d.IgnoreWords)) && Model == d.Model &&
                    AudioDouyin == d.AudioDouyin && StopEarly == d.StopEarly && IdleMinutes == d.IdleMinutes;
         }
 
@@ -118,6 +123,7 @@ namespace SucaiShaixuan
             {
                 "抖音关键词 " + SplitWords(DouyinWords).Count + " 个" + (CheckAt ? "，查 @用户名" : ""),
                 "价格关键词 " + SplitWords(PriceWords).Count + " 个，另外自动认 ¥19.9、九块九、只要39.9 这类说法",
+                "排除词 " + SplitWords(IgnoreWords).Count + " 个（关键词在这些词里不算）",
                 "每 " + Fmt(Interval) + " 秒看一帧画面，语音模型 " + Model + (StopEarly ? "，找到一个问题就停" : "")
             };
             return string.Join("\n", parts);
@@ -126,7 +132,7 @@ namespace SucaiShaixuan
         public void Save()
         {
             var sb = new StringBuilder();
-            sb.AppendLine("; 素材筛选器设置。一般在软件里点「筛选规则」改就行，也可以直接改这个文件。");
+            sb.AppendLine("; Bxe 设置。一般在软件里点「筛选规则」改就行，也可以直接改这个文件。");
             sb.AppendLine("; 多个词用英文逗号隔开。");
             sb.AppendLine();
             sb.AppendLine("[画面]");
@@ -143,6 +149,11 @@ namespace SucaiShaixuan
             sb.AppendLine("; 画面字幕和语音里出现这些词，就算说了价格");
             sb.AppendLine("; 「¥19.9」「9.9元」「九块九」「十九块钱」「只要39.9」这类说法程序会自动识别，不用写在这里");
             sb.AppendLine("价格关键词 = " + string.Join(",", SplitWords(PriceWords)));
+            sb.AppendLine();
+            sb.AppendLine("[排除]");
+            sb.AppendLine("; 关键词碰巧是这些词的一部分时不算（抖音关键词、价格关键词都管）。");
+            sb.AppendLine("; 比如写了「价值」，「实现价值」「独特价值」里的现价、特价就不算价格");
+            sb.AppendLine("排除词 = " + string.Join(",", SplitWords(IgnoreWords)));
             sb.AppendLine();
             sb.AppendLine("[语音]");
             sb.AppendLine("; 语音识别模型：tiny / base / small / medium。越大越准，也越慢");
