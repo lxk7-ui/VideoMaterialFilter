@@ -88,6 +88,14 @@ DEFAULT_INI = """; Bxe 设置。一般在软件里点「筛选规则」改就行
 ; 比如写了「价值」，「实现价值」「独特价值」里的现价、特价就不算价格
 排除词 = 价值,券后面
 
+[AI判断]
+; 命中关键词以后，把整句话交给 AI 看这个词在这里是不是那个意思，不是就不算（比如「秒杀全场」不是价格）：是 / 否
+; 要先在软件「筛选规则」里填好密钥（加密存在「AI密钥.dat」里，不写在这个文件）。没填、连不上时照关键词规则筛
+开启 = 否
+; OpenAI 兼容的接口地址和模型名，默认用 DeepSeek
+接口地址 = https://api.deepseek.com
+模型 = deepseek-flash
+
 [语音]
 ; 语音识别模型：tiny / base / small / medium。越大越准，也越慢
 ; 软件里已经带了 small；换成别的，先在软件里点「模型下载」下载好
@@ -151,6 +159,10 @@ class Config:
         self.audio_douyin = _yes(cp.get('语音', '也查抖音关键词'))
         self.stop_early = _yes(cp.get('其他', '找到就停'))
         self.idle_minutes = min(240.0, max(0.0, _num(cp.get('其他', '查完等几分钟'), 2.0)))
+        self.ai_on = _yes(cp.get('AI判断', '开启'))
+        self.ai_url = (cp.get('AI判断', '接口地址') or '').strip() or 'https://api.deepseek.com'
+        self.ai_model = (cp.get('AI判断', '模型') or '').strip() or 'deepseek-flash'
+        self.judge = None   # 筛选时按上面三项建（make_judge）
 
 
 # ---------------------------------------------------------------- 文字判断
@@ -227,20 +239,26 @@ def _ignored(text, a, b, ignore):
     return False
 
 
-def _first(text, confs, need, words, patterns, ignore=()):
-    """第一个够把握、又不是别的词一部分的命中：先找关键词，再找写法"""
+def _hits(text, confs, need, words, patterns, ignore=()):
+    """够把握、又不是别的词一部分的命中，按顺序一个个给出：先关键词，再写法。(命中的字, 起, 止, 是不是关键词)"""
     for w in words:
         if not w:
             continue
         i = text.find(w)
         while i >= 0:
             if _sure(confs, i, i + len(w), need) and not _ignored(text, i, i + len(w), ignore):
-                return w
+                yield w, i, i + len(w), True
             i = text.find(w, i + 1)
     for p in patterns:
         for m in p.finditer(text):
             if _sure(confs, m.start(), m.end(), need) and not _ignored(text, m.start(), m.end(), ignore):
-                return m.group()
+                yield m.group(), m.start(), m.end(), False
+
+
+def _first(text, confs, need, words, patterns, ignore=()):
+    """第一个够把握、又不是别的词一部分的命中：先找关键词，再找写法"""
+    for hit, _, _, _ in _hits(text, confs, need, words, patterns, ignore):
+        return hit
     return None
 
 
@@ -249,17 +267,192 @@ def _ignore_words(cfg, low=False):
     return [w.lower() for w in words] if low else words
 
 
+# 「抖音」只是提到这个平台（抖音同款、抖音很火），不是抖音号、也不是水印。抖音号、抖音ID、@用户名 照样算
+DOUYIN_MENTIONS = ['抖音同款', '抖音爆款', '抖音热卖', '抖音热销', '抖音很火', '抖音超火', '抖音爆火', '抖音大火',
+                   '抖音网红', '抖音热门', '抖音热榜', '抖音刷到', '刷抖音']
+
+
+def _judged(kind, hits, text, cfg):
+    """命中再交给词义判断（筛选规则里开了「AI 判断词义」才有）：判断这里不是那个意思的跳过，接着看下一个"""
+    judge = getattr(cfg, 'judge', None)
+    for hit, a, b, _ in hits:
+        if judge is None or judge.counts(kind, hit, text, a, b):
+            return hit
+    return None
+
+
 def find_douyin(text, cfg, confs=None):
     low = ''.join(c.lower()[0] for c in text)   # 一个字一个字转小写，长度不变，和每个字的把握对得上
-    hit = _first(low, confs, cfg.min_score, cfg.douyin_words, (), _ignore_words(cfg, True))
+    hit = _judged('douyin', _hits(low, confs, cfg.min_score, cfg.douyin_words, (),
+                                  _ignore_words(cfg, True) + DOUYIN_MENTIONS), low, cfg)
     if hit:
         return hit
+    # 「?音号：dy123」「@用户名」这种写法本身就是账号，不用再判断词义
     return _first(text, confs, cfg.min_score, (), DOUYIN_PATTERNS + ([AT_PATTERN] if cfg.check_at else []),
                   _ignore_words(cfg))
 
 
 def find_price(text, cfg, confs=None):
-    return _first(text, confs, cfg.min_score, cfg.price_words, PRICE_PATTERNS, _ignore_words(cfg))
+    return _judged('price', _hits(text, confs, cfg.min_score, cfg.price_words, PRICE_PATTERNS, _ignore_words(cfg)),
+                   text, cfg)
+
+
+# ---------------------------------------------------------------- AI 判断词义
+AI_KEY_NAME = 'AI密钥.dat'
+AI_NOT = 'AI 判断不算：'   # 保留的视频里，被 AI 判断不是那个意思的词（筛选记录的「原因」）   # 软件里填的密钥，用 Windows 自带的加密（DPAPI，只有这台电脑的这个用户解得开）存着
+_MEANING = {
+    'price': ('在说价格或花多少钱（报价、优惠、到手价、问多少钱、和别的东西比价都算）',
+              '这个词在这里是别的意思（比如「秒杀全场」「独特价值」「实现价值」），或者只是夸张、感叹，并没有在说价格'),
+    'douyin': ('抖音账号、抖音号、抖音水印，或者让人去抖音搜索、关注',
+               '只是提到抖音这个平台（比如「抖音同款」「在抖音很火」），或者这个词在这里是别的意思'),
+}
+_JUDGE_SYSTEM = ('你是短视频素材审核助手。用户给出视频画面上的字或口播里的一段原话，以及其中被关键词规则命中的词。'
+                 '请看整句话的意思，判断这个词在这里是不是：{yes}。\n'
+                 '回答「否」的情况：{no}。\n'
+                 '画面上的字可能有识别错的字、几行连在一起。只回答一个字：是 或 否。')
+
+
+def _dpapi(data, protect):
+    """Windows DPAPI（当前用户）加密 / 解密，和窗口程序里存密钥用的是同一个"""
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [('cbData', wintypes.DWORD), ('pbData', ctypes.POINTER(ctypes.c_char))]
+
+    buf = ctypes.create_string_buffer(data, len(data))
+    inp = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    out = Blob()
+    crypt32 = ctypes.windll.crypt32
+    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    if not fn(ctypes.byref(inp), None, None, None, None, 0x1, ctypes.byref(out)):   # 0x1 = 不弹任何界面
+        raise OSError('密钥解不开（是不是换了电脑或者换了 Windows 用户？在「筛选规则」里重新填一次）')
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
+
+
+def load_ai_key():
+    """筛选规则里存的密钥；没填返回空字符串。测试时可以用环境变量 SUCAI_AI_KEY 直接给"""
+    if os.environ.get('SUCAI_AI_KEY'):
+        return os.environ['SUCAI_AI_KEY'].strip()
+    path = os.path.join(DATA_DIR, AI_KEY_NAME)
+    if not os.path.exists(path):
+        return ''
+    with open(path, 'rb') as f:
+        return _dpapi(f.read(), False).decode('utf-8').strip()
+
+
+class SenseJudge:
+    """关键词命中以后，把整句话交给 AI（DeepSeek 或者别的 OpenAI 兼容接口）看这个词在这里是不是那个意思。
+    同一句话同一个词只问一次；连不上、出错、回答看不懂，都按原来的规则算命中（宁可多筛，不漏掉）。
+    连着出错 3 次，这次筛选就不再问了"""
+    FAIL_LIMIT = 3
+
+    def __init__(self, url, model, key, log, timeout=15.0):
+        self.url = (url or 'https://api.deepseek.com').strip().rstrip('/')
+        if not self.url.endswith('/chat/completions'):
+            self.url += '/chat/completions'
+        self.model = (model or 'deepseek-flash').strip()
+        self.key = key
+        self.log = log
+        self.timeout = timeout
+        self.cache = {}
+        self.lock = threading.Lock()
+        self.fails = 0
+        self.off = False
+        self.asked = 0
+        self.overturned = []   # 这个视频里 AI 判断不算的 (词, 原话)
+
+    def start_video(self):
+        with self.lock:
+            self.overturned = []
+
+    def counts(self, kind, hit, text, a, b):
+        if kind == 'price' and hit.startswith('¥'):
+            return True   # ¥19.9 不会是别的意思
+        ctx = text[max(0, a - 40):b + 40].strip()
+        key = (kind, hit, ctx)
+        with self.lock:   # 一次只问一个：真正要问的很少，也免得几份文字识别同时问同一句
+            if self.off:
+                return True
+            if key not in self.cache:
+                self.cache[key] = self._ask(kind, hit, ctx)
+            ok = self.cache[key]
+            if not ok and (hit, ctx) not in self.overturned:
+                self.overturned.append((hit, ctx))
+                self.log('　　AI 判断「%s」在这里不是%s，不算：%s' % (hit, '价格' if kind == 'price' else '抖音号', ctx[:40]))
+            return ok
+
+    def _ask(self, kind, hit, ctx):
+        yes, no = _MEANING[kind]
+        body = json.dumps({
+            'model': self.model,
+            'messages': [{'role': 'system', 'content': _JUDGE_SYSTEM.format(yes=yes, no=no)},
+                         {'role': 'user', 'content': '命中的词：「%s」\n原话：%s' % (hit, ctx)}],
+            'temperature': 0,
+            'max_tokens': 16,
+            'stream': False,
+        }, ensure_ascii=False).encode('utf-8')
+        try:
+            answer = self._post(body)
+        except Exception as e:
+            self.fails += 1
+            why = _http_why(e)
+            if self.fails >= self.FAIL_LIMIT:
+                self.off = True
+                self.log('AI 判断词义连着 %d 次没成功（%s），这次先按关键词规则算。' % (self.fails, why))
+            return True
+        self.fails = 0
+        self.asked += 1
+        a = answer.strip().strip('。.「」"\' \n')
+        if a.startswith('否') or a.lower().startswith('no'):
+            return False
+        return True
+
+    def _post(self, body):
+        import urllib.request
+        req = urllib.request.Request(self.url, data=body, method='POST', headers={
+            'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.key})
+        # 先按系统代理走；代理那头没开（本机代理软件关了）就直连再试一次
+        last = None
+        for handlers in ((), (urllib.request.ProxyHandler({}),)):
+            try:
+                with urllib.request.build_opener(*handlers).open(req, timeout=self.timeout) as r:
+                    data = json.loads(r.read().decode('utf-8'))
+                return data['choices'][0]['message']['content'] or ''
+            except urllib.error.HTTPError:
+                raise   # 服务器回了话（密钥不对、余额不足……），换直连也一样
+            except Exception as e:
+                last = e
+        raise last
+
+
+def _http_why(e):
+    """出错原因写成人看得懂的话"""
+    import urllib.error
+    if isinstance(e, urllib.error.HTTPError):
+        return {401: '密钥不对', 402: '账户余额不足', 403: '没有权限', 404: '接口地址或模型名不对',
+                429: '请求太频繁'}.get(e.code, '服务器返回 %d' % e.code)
+    if isinstance(e, (TimeoutError,)) or 'timed out' in str(e):
+        return '连接超时'
+    return '连不上：%s' % str(e)[:60]
+
+
+def make_judge(cfg, log):
+    """按设置建词义判断；没开、没填密钥、密钥解不开，都返回 None（照原来的规则筛）"""
+    if not cfg.ai_on:
+        return None
+    try:
+        key = load_ai_key()
+    except Exception as e:
+        log('AI 判断词义没用上：%s' % e)
+        return None
+    if not key:
+        log('AI 判断词义开着，但还没填密钥（在「筛选规则」里填），这次按关键词规则算。')
+        return None
+    return SenseJudge(cfg.ai_url, cfg.ai_model, key, log)
 
 
 def join_lines(lines):
@@ -837,9 +1030,11 @@ def check_frames(path, cfg, pool, halt, prog):
                 if not lines:
                     continue
                 text, confs = join_lines(lines)
+                # 先找命中（可能要问 AI，不能占着锁），再记下来
+                hits = [(reason, finder(text, cfg, confs))
+                        for reason, finder in (('画面有抖音号', find_douyin), ('画面写了价格', find_price))]
                 with lock:
-                    for reason, finder in (('画面有抖音号', find_douyin), ('画面写了价格', find_price)):
-                        hit = finder(text, cfg, confs)
+                    for reason, hit in hits:
                         if hit and (reason not in found or t < found[reason][1]):
                             found[reason] = (hit, t)
                     if found and (cfg.stop_early or len(found) == 2):
@@ -1351,6 +1546,9 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
         engines['asr'] = AsrEngine(cfg.model, log, asr_threads)
     ocr = engines.get('ocr') if opts['frame'] else None
     asr = engines.get('asr') if opts['audio'] else None
+    cfg.judge = make_judge(cfg, log)
+    if cfg.judge:
+        log('AI 判断词义：开着（%s）。命中关键词时会看整句话的意思。' % cfg.judge.model)
     emit_ev('READY', '')
 
     records = load_done(folder)
@@ -1575,6 +1773,8 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
             prog = Progress(lambda stage, pct: emit_ev('PROG', json.dumps({'stage': stage, 'pct': pct},
                                                                           ensure_ascii=False)))
             result = {'rel': rel, 'time': now, 'items': [], 'moved': ''}
+            if cfg.judge:
+                cfg.judge.start_video()
             try:
                 found = check_video(path, cfg, ocr, asr, stop, log, prog)
             except Exception as e:
@@ -1613,7 +1813,16 @@ def run_folder(folder, opts, engines, stop, log, emit_ev):
             else:
                 kept += 1
                 log('　　保留（用时 %d 秒）' % (time.time() - t0))
-                pending_rows.append([now, rel, '保留', '', '', ''])
+                # AI 判断「不是那个意思」的词记在原因里，看记录就知道为什么没筛
+                why = ''
+                if cfg.judge and cfg.judge.overturned:
+                    words = []
+                    for w, _ in cfg.judge.overturned:
+                        if w not in words:
+                            words.append(w)
+                    why = AI_NOT + '、'.join(words[:3]) + ('……' if len(words) > 3 else '')
+                    result['items'] = [{'reason': why, 'hit': cfg.judge.overturned[0][1][:40], 'at': ''}]
+                pending_rows.append([now, rel, '保留', why, result['items'][0]['hit'] if why else '', ''])
                 result['result'] = '保留'
                 if fp:
                     memory.add(fp, '保留', path, checks)

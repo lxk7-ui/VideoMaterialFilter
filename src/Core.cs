@@ -8,7 +8,7 @@ namespace SucaiShaixuan
     public static class AppInfo
     {
         public const string Name = "Bxe";
-        public const string Version = "v3.0";
+        public const string Version = "v3.1";
         public const string OldName = "素材筛选器";   // up to v2.4 (folders, exe and pointer of older installs)
     }
 

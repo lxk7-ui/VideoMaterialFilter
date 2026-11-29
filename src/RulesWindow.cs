@@ -34,6 +34,15 @@ namespace SucaiShaixuan
         private TextBlock _modelNote;
         private TextBlock _memText;
         private Button _memClear;
+        private CheckBox _aiOn;
+        private PasswordBox _aiKey;
+        private TextBlock _aiKeyHint;
+        private TextBlock _aiStatus;
+        private Button _aiTest;
+        private Button _aiForget;
+        private TextBox _aiUrl;
+        private TextBox _aiModel;
+        private bool _aiKeyDropped;   // 删除 pressed: the saved key goes when 保存 is pressed
 
         public Rules Result { get; private set; }
 
@@ -116,6 +125,50 @@ namespace SucaiShaixuan
             form.Children.Add(Label("关键词只是这些词的一部分时不算，比如「价值」：实现价值里的「现价」不算"));
             _ignore = Multi(input, 50.0);
             form.Children.Add(WithExpand(_ignore, "排除词"));
+
+            form.Children.Add(Section("AI 判断词义"));
+            _aiOn = new CheckBox { Style = check, Margin = new Thickness(2.0, 0.0, 0.0, 10.0), Content = Text("命中关键词时看整句话，不是那个意思就不算") };
+            form.Children.Add(_aiOn);
+            form.Children.Add(Label("密钥"));
+            var keyRow = new Grid();
+            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var keyHost = new Grid();
+            _aiKey = new PasswordBox { Style = MainWindow.MakePasswordBoxStyle(), Height = 32.0, VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(9.0, 0.0, 9.0, 0.0) };
+            _aiKeyHint = new TextBlock { FontSize = 12.5, Margin = new Thickness(11.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false }.Fg(K.TextHint);
+            _aiKey.PasswordChanged += (s, e) => UpdateAiKeyHint();
+            keyHost.Children.Add(_aiKey);
+            keyHost.Children.Add(_aiKeyHint);
+            keyRow.Children.Add(keyHost);
+            _aiTest = new Button { Content = "测试", Height = 32.0, Width = 64.0, FontSize = 12.5, Margin = new Thickness(8.0, 0.0, 0.0, 0.0), Style = secondary };
+            _aiTest.Click += (s, e) => TestAi();
+            Grid.SetColumn(_aiTest, 1);
+            keyRow.Children.Add(_aiTest);
+            _aiForget = new Button { Content = "删除", Height = 32.0, Width = 64.0, FontSize = 12.5, Margin = new Thickness(8.0, 0.0, 0.0, 0.0), Style = secondary };
+            _aiForget.Click += (s, e) => { _aiKeyDropped = true; _aiKey.Password = ""; UpdateAiKeyHint(); };
+            Grid.SetColumn(_aiForget, 2);
+            keyRow.Children.Add(_aiForget);
+            form.Children.Add(keyRow);
+            _aiStatus = new TextBlock { FontSize = 12.0, Margin = new Thickness(2.0, 6.0, 0.0, 0.0), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+            form.Children.Add(_aiStatus);
+            var aiCols = new Grid { Margin = new Thickness(0.0, 10.0, 0.0, 0.0) };
+            aiCols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.4, GridUnitType.Star) });
+            aiCols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16.0) });
+            aiCols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            _aiUrl = Single(input);
+            _aiModel = Single(input);
+            var urlCol = new StackPanel();
+            urlCol.Children.Add(Label("接口地址"));
+            urlCol.Children.Add(_aiUrl);
+            var modelCol = new StackPanel();
+            modelCol.Children.Add(Label("模型"));
+            modelCol.Children.Add(_aiModel);
+            Grid.SetColumn(urlCol, 0);
+            Grid.SetColumn(modelCol, 2);
+            aiCols.Children.Add(urlCol);
+            aiCols.Children.Add(modelCol);
+            form.Children.Add(aiCols);
 
             form.Children.Add(Section("画面"));
             var nums = new Grid();
@@ -287,6 +340,10 @@ namespace SucaiShaixuan
             _audioDouyin.IsChecked = r.AudioDouyin;
             _stopEarly.IsChecked = r.StopEarly;
             _idle.Text = r.IdleMinutes.ToString("0.##", CultureInfo.InvariantCulture);
+            _aiOn.IsChecked = r.AiOn;
+            _aiUrl.Text = r.AiUrl;
+            _aiModel.Text = r.AiModel;
+            UpdateAiKeyHint();
             UpdateModelNote();
         }
 
@@ -336,6 +393,43 @@ namespace SucaiShaixuan
             return double.TryParse((s ?? "").Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out d);
         }
 
+        private bool HasKey { get { return _aiKey.Password.Trim().Length > 0 || (!_aiKeyDropped && AiKey.Exists); } }
+
+        private void UpdateAiKeyHint()
+        {
+            bool typed = _aiKey.Password.Length > 0;
+            bool saved = !_aiKeyDropped && AiKey.Exists;
+            _aiKeyHint.Text = typed ? "" : saved ? "已保存（不显示）" : "DeepSeek 等 OpenAI 兼容接口的 API Key";
+            _aiForget.Visibility = saved && !typed ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private async void TestAi()
+        {
+            string key = _aiKey.Password.Trim();
+            if (key.Length == 0 && !_aiKeyDropped && AiKey.Exists)
+            {
+                try { key = AiKey.Load(); } catch (Exception ex) { ShowAiStatus(ex.Message, false); return; }
+            }
+            if (key.Length == 0)
+            {
+                ShowAiStatus("先填密钥", false);
+                _aiKey.Focus();
+                return;
+            }
+            _aiTest.IsEnabled = false;
+            ShowAiStatus("正在连接…", true);
+            string err = await AiKey.TestAsync(_aiUrl.Text, _aiModel.Text, key);
+            _aiTest.IsEnabled = true;
+            ShowAiStatus(err == null ? "连接正常" : err, err == null);
+        }
+
+        private void ShowAiStatus(string text, bool good)
+        {
+            _aiStatus.Text = text;
+            _aiStatus.SetResourceReference(TextBlock.ForegroundProperty, good ? K.Keep : K.Danger);
+            _aiStatus.Visibility = Visibility.Visible;
+        }
+
         private void Save()
         {
             double interval, score;
@@ -358,6 +452,22 @@ namespace SucaiShaixuan
                 _idle.Focus();
                 return;
             }
+            if (_aiOn.IsChecked == true && !HasKey)
+            {
+                Dialog.Show(this, "开了「AI 判断词义」，但还没填密钥。填好密钥再保存，或者先不勾它。", "筛选规则", MessageBoxButton.OK, MessageBoxImage.Information);
+                _aiKey.Focus();
+                return;
+            }
+            try
+            {
+                if (_aiKey.Password.Trim().Length > 0) AiKey.Save(_aiKey.Password);
+                else if (_aiKeyDropped) AiKey.Delete();
+            }
+            catch (Exception ex)
+            {
+                Dialog.Show(this, "密钥没存进去：" + ex.Message, "筛选规则", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             var r = _r.Clone();
             r.DouyinWords = string.Join(",", Rules.SplitWords(_douyin.Text));
             r.PriceWords = string.Join(",", Rules.SplitWords(_price.Text));
@@ -369,6 +479,9 @@ namespace SucaiShaixuan
             r.AudioDouyin = _audioDouyin.IsChecked == true;
             r.StopEarly = _stopEarly.IsChecked == true;
             r.IdleMinutes = idle;
+            r.AiOn = _aiOn.IsChecked == true;
+            r.AiUrl = _aiUrl.Text.Trim().Length > 0 ? _aiUrl.Text.Trim() : Rules.DefaultAiUrl;
+            r.AiModel = _aiModel.Text.Trim().Length > 0 ? _aiModel.Text.Trim() : Rules.DefaultAiModel;
             Result = r;
             DialogResult = true;
         }

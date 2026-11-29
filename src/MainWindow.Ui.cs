@@ -69,11 +69,18 @@ namespace SucaiShaixuan
             _windowFrame.SetResourceReference(Chamfer.BorderBrushProperty, K.LineHi);
             _windowFrame.SetResourceReference(Chamfer.AccentProperty, K.Accent);
             _windowGlow = new DropShadowEffect { BlurRadius = 26.0, ShadowDepth = 0.0 };
-            _windowFrame.Effect = _windowGlow;
+            // The glow comes from an empty copy of the frame behind it, kept as a bitmap (as in Axe v2.8.3). On the
+            // frame itself the effect made WPF draw the whole window again and blur it at every change inside
+            // (progress bar, status line, each log line), on the CPU where the graphics driver does not take it.
+            _glowFrame = new Chamfer { Margin = _windowFrame.Margin, Cut = _windowFrame.Cut, BorderThickness = 0.0, IsHitTestVisible = false }.Bg(K.Page);
+            _glowFrame.Effect = _windowGlow;
+            var glowHost = new Grid { IsHitTestVisible = false, CacheMode = new BitmapCache() };
+            glowHost.Children.Add(_glowFrame);
             var shell = new Grid();
             shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(54.0) });
             shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
             _windowFrame.Child = shell;
+            root.Children.Add(glowHost);
             root.Children.Add(_windowFrame);
             Content = root;
 
@@ -711,6 +718,8 @@ namespace SucaiShaixuan
             bool max = WindowState == WindowState.Maximized;
             _windowFrame.Margin = new Thickness(max ? 8.0 : 10.0);
             _windowFrame.Cut = max ? 0.0 : 18.0;
+            _glowFrame.Margin = _windowFrame.Margin;
+            _glowFrame.Cut = _windowFrame.Cut;
             if (_maxBtn != null) _maxBtn.Tag = Geo(max ? IconRestore : IconMax);
         }
 

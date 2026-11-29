@@ -123,6 +123,38 @@ namespace SucaiShaixuan
             return s;
         }
 
+        // Same look as the text boxes, for the AI key (characters never shown).
+        internal static Style MakePasswordBoxStyle()
+        {
+            var bd = new FrameworkElementFactory(typeof(Chamfer), "bd");
+            bd.SetResourceReference(Chamfer.BackgroundProperty, K.Panel2);
+            bd.SetResourceReference(Chamfer.BorderBrushProperty, K.Line);
+            bd.SetValue(Chamfer.BorderThicknessProperty, 1.0);
+            bd.SetValue(Chamfer.CutProperty, 7.0);
+            bd.SetValue(Chamfer.CornersProperty, Cuts.TopLeft);
+            var host = new FrameworkElementFactory(typeof(ScrollViewer), "PART_ContentHost");
+            host.SetValue(FrameworkElement.MarginProperty, new TemplateBindingExtension(Control.PaddingProperty));
+            host.SetValue(Control.BackgroundProperty, Brushes.Transparent);
+            host.SetValue(UIElement.FocusableProperty, false);
+            host.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            bd.AppendChild(host);
+            var tpl = new ControlTemplate(typeof(PasswordBox)) { VisualTree = bd };
+            var over = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            over.Setters.Add(DynSetter(Chamfer.BorderBrushProperty, K.LineHi, "bd"));
+            tpl.Triggers.Add(over);
+            var focus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+            focus.Setters.Add(DynSetter(Chamfer.BorderBrushProperty, K.Accent, "bd"));
+            focus.Setters.Add(DynSetter(Chamfer.AccentProperty, K.Accent, "bd"));
+            tpl.Triggers.Add(focus);
+            var s = new Style(typeof(PasswordBox));
+            s.Setters.Add(DynSetter(Control.ForegroundProperty, K.Text));
+            s.Setters.Add(DynSetter(PasswordBox.CaretBrushProperty, K.Accent));
+            s.Setters.Add(DynSetter(PasswordBox.SelectionBrushProperty, K.Accent));
+            s.Setters.Add(new Setter(Control.FontSizeProperty, 13.0));
+            s.Setters.Add(new Setter(Control.TemplateProperty, tpl));
+            return s;
+        }
+
         internal static Style MakeComboBoxStyle()
         {
             var bd = new FrameworkElementFactory(typeof(Chamfer), "bd");
@@ -479,7 +511,19 @@ namespace SucaiShaixuan
             var f = new Chamfer { Margin = new Thickness(12.0), Cut = 14.0, BorderThickness = 1.0, AccentSize = 14.0 }.Bg(K.Panel);
             f.SetResourceReference(Chamfer.BorderBrushProperty, K.LineHi);
             f.SetResourceReference(Chamfer.AccentProperty, K.Accent);
-            f.Effect = Shadow(Colors.Black, 22.0, 0.0, 0.45);
+            // Shadow from an empty copy behind the frame (cached as a bitmap), not from the frame: with the effect on
+            // the frame every keystroke or progress tick inside re-rendered and blurred the whole dialog.
+            bool added = false;
+            f.Loaded += (s, e) =>
+            {
+                var host = f.Parent as Panel;
+                if (added || host == null) return;
+                added = true;
+                var shadow = new Chamfer { Margin = f.Margin, Cut = f.Cut, BorderThickness = 0.0, IsHitTestVisible = false, Effect = Shadow(Colors.Black, 22.0, 0.0, 0.45) }.Bg(K.Panel);
+                var glowHost = new Grid { IsHitTestVisible = false, CacheMode = new BitmapCache() };
+                glowHost.Children.Add(shadow);
+                host.Children.Insert(host.Children.IndexOf(f), glowHost);
+            };
             return f;
         }
 

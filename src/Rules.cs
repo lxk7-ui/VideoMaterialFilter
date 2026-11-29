@@ -28,6 +28,13 @@ namespace SucaiShaixuan
         public bool AudioDouyin;
         public bool StopEarly = true;
         public double IdleMinutes = 2.0;   // 查完自动停止: how long to wait for new videos first
+        // AI 判断词义: on a keyword hit the engine asks an OpenAI-compatible model whether the word means that here.
+        // The key is not in 设置.ini but DPAPI-encrypted in AI密钥.dat (AiKey).
+        public const string DefaultAiUrl = "https://api.deepseek.com";
+        public const string DefaultAiModel = "deepseek-flash";
+        public bool AiOn;
+        public string AiUrl = DefaultAiUrl;
+        public string AiModel = DefaultAiModel;
 
         public static Rules Load()
         {
@@ -73,6 +80,9 @@ namespace SucaiShaixuan
                 case "语音/也查抖音关键词": AudioDouyin = Yes(val); break;
                 case "其他/找到就停": StopEarly = Yes(val); break;
                 case "其他/查完等几分钟": IdleMinutes = Math.Min(240.0, Math.Max(0.0, Num(val, 2.0))); break;
+                case "AI判断/开启": AiOn = Yes(val); break;
+                case "AI判断/接口地址": if (val.Length > 0) AiUrl = val; break;
+                case "AI判断/模型": if (val.Length > 0) AiModel = val; break;
             }
         }
 
@@ -84,7 +94,8 @@ namespace SucaiShaixuan
                    Interval == d.Interval && MinScore == d.MinScore &&
                    SplitWords(PriceWords).SequenceEqual(SplitWords(d.PriceWords)) &&
                    SplitWords(IgnoreWords).SequenceEqual(SplitWords(d.IgnoreWords)) && Model == d.Model &&
-                   AudioDouyin == d.AudioDouyin && StopEarly == d.StopEarly && IdleMinutes == d.IdleMinutes;
+                   AudioDouyin == d.AudioDouyin && StopEarly == d.StopEarly && IdleMinutes == d.IdleMinutes &&
+                   AiOn == d.AiOn && AiUrl == d.AiUrl && AiModel == d.AiModel;
         }
 
         private static bool Yes(string s)
@@ -123,7 +134,7 @@ namespace SucaiShaixuan
             {
                 "抖音关键词 " + SplitWords(DouyinWords).Count + " 个" + (CheckAt ? "，查 @用户名" : ""),
                 "价格关键词 " + SplitWords(PriceWords).Count + " 个，另外自动认 ¥19.9、九块九、只要39.9 这类说法",
-                "排除词 " + SplitWords(IgnoreWords).Count + " 个（关键词在这些词里不算）",
+                "排除词 " + SplitWords(IgnoreWords).Count + " 个（关键词在这些词里不算）" + (AiOn ? "，AI 判断词义开着" : ""),
                 "每 " + Fmt(Interval) + " 秒看一帧画面，语音模型 " + Model + (StopEarly ? "，找到一个问题就停" : "")
             };
             return string.Join("\n", parts);
@@ -154,6 +165,14 @@ namespace SucaiShaixuan
             sb.AppendLine("; 关键词碰巧是这些词的一部分时不算（抖音关键词、价格关键词都管）。");
             sb.AppendLine("; 比如写了「价值」，「实现价值」「独特价值」里的现价、特价就不算价格");
             sb.AppendLine("排除词 = " + string.Join(",", SplitWords(IgnoreWords)));
+            sb.AppendLine();
+            sb.AppendLine("[AI判断]");
+            sb.AppendLine("; 命中关键词以后，把整句话交给 AI 看这个词在这里是不是那个意思，不是就不算（比如「秒杀全场」不是价格）：是 / 否");
+            sb.AppendLine("; 要先在软件「筛选规则」里填好密钥（加密存在「AI密钥.dat」里，不写在这个文件）。没填、连不上时照关键词规则筛");
+            sb.AppendLine("开启 = " + (AiOn ? "是" : "否"));
+            sb.AppendLine("; OpenAI 兼容的接口地址和模型名，默认用 DeepSeek");
+            sb.AppendLine("接口地址 = " + (string.IsNullOrWhiteSpace(AiUrl) ? DefaultAiUrl : AiUrl.Trim()));
+            sb.AppendLine("模型 = " + (string.IsNullOrWhiteSpace(AiModel) ? DefaultAiModel : AiModel.Trim()));
             sb.AppendLine();
             sb.AppendLine("[语音]");
             sb.AppendLine("; 语音识别模型：tiny / base / small / medium。越大越准，也越慢");

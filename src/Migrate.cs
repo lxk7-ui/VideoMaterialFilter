@@ -67,6 +67,13 @@ namespace SucaiShaixuan
                     got.Add("筛选规则");
                 }
             }
+            // The AI key is encrypted for this Windows user, so on the same PC the old copy still works.
+            string key = Path.Combine(old, "AI密钥.dat");
+            if (File.Exists(key) && !AiKey.Exists)
+            {
+                File.Copy(key, AiKey.PathOf, false);
+                got.Add("AI 密钥");
+            }
             string state = Path.Combine(old, "上次设置.json");
             if (File.Exists(state))
             {

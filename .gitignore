@@ -31,3 +31,7 @@ tools/model-parts/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# AI 判断词义的密钥（用户自己填的，加密存在软件文件夹里）
+AI密钥.dat
+AI密钥.dat.tmp

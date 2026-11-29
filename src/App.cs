@@ -7,8 +7,8 @@ using System.Windows;
 [assembly: AssemblyTitle("Bxe 视频素材筛选")]
 [assembly: AssemblyProduct("Bxe")]
 [assembly: AssemblyDescription("自动筛掉带抖音号、写了价格、说了价格的视频素材")]
-[assembly: AssemblyVersion("3.0.0.0")]
-[assembly: AssemblyFileVersion("3.0.0.0")]
+[assembly: AssemblyVersion("3.1.0.0")]
+[assembly: AssemblyFileVersion("3.1.0.0")]
 
 namespace SucaiShaixuan
 {

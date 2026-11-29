@@ -28,6 +28,9 @@ namespace SucaiShaixuan
 
         private Chamfer _windowFrame;
         private DropShadowEffect _windowGlow;
+        private Chamfer _glowFrame;      // empty copy of the frame behind it that carries the glow (see BuildUi)
+        private int _loadGen;            // newest 筛选记录 load; an older one finishing late is dropped
+        private int _loadedGen;          // the load whose records are in _all (equal to _loadGen = none pending)
         private Border _titleBar;
         private Button _maxBtn;
         private Button _themeBtn;
@@ -154,7 +157,7 @@ namespace SucaiShaixuan
             _recCheck.Unchecked += (s, e) => RefreshFolderInfo();
             // While idle, keep the "还没查" count fresh as the browser keeps downloading.
             _idleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
-            _idleTimer.Tick += (s, e) => { if (!_busy && IsActive && _infoRunning == 0) RefreshFolderInfo(); };
+            _idleTimer.Tick += (s, e) => { if (!_busy && IsActive && _infoRunning == 0 && _loadedGen == _loadGen) RefreshFolderInfo(); };
             _idleTimer.Start();
 
             ShowRules();
@@ -205,8 +208,7 @@ namespace SucaiShaixuan
             _folderBox.ToolTip = Folder.Length > 0 ? Folder : "插件把视频下载到哪个文件夹，就选哪个";
             if (!_folderBox.IsKeyboardFocused) ShowPathEnd();
             if (_busy) return;
-            LoadRecords();
-            RefreshFolderInfo();
+            LoadRecords(RefreshFolderInfo);
         }
 
         // The end of a long path (the actual folder name) matters more than the drive part.
@@ -219,10 +221,49 @@ namespace SucaiShaixuan
             }));
         }
 
-        private void LoadRecords()
+        // 筛选记录.csv is read off the UI thread: a long record on a network or USB drive used to freeze the
+        // window. then (the folder count) runs once the records are in, since it needs them.
+        private void LoadRecords(Action then = null)
         {
             string folder = Folder;
-            _all = folder.Length > 0 && Directory.Exists(folder) ? Report.Load(folder) : new List<Rec>();
+            int gen = ++_loadGen;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                List<Rec> recs;
+                try
+                {
+                    recs = folder.Length > 0 && Directory.Exists(folder) ? Report.Load(folder) : new List<Rec>();
+                }
+                catch
+                {
+                    recs = new List<Rec>();
+                }
+                recs.Reverse();
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (gen != _loadGen) return;   // another folder (or a run) came since
+                    _loadedGen = gen;
+                    _all = recs;
+                    RebuildView();
+                    if (then != null) then();
+                }));
+            });
+        }
+
+        // The run's own results go into _all from here on: a records load still on its way must not
+        // replace them, so it is read now, in one go.
+        private void LoadRecordsNow()
+        {
+            _loadedGen = ++_loadGen;
+            string folder = Folder;
+            try
+            {
+                _all = folder.Length > 0 && Directory.Exists(folder) ? Report.Load(folder) : new List<Rec>();
+            }
+            catch
+            {
+                _all = new List<Rec>();
+            }
             _all.Reverse();
             RebuildView();
         }
@@ -596,6 +637,7 @@ namespace SucaiShaixuan
             _state.Recursive = _recCheck.IsChecked == true;
             _state.Save();
 
+            LoadRecordsNow();
             _runFolder = folder;
             _sessChecked = _sessKept = _sessRejected = _sessError = _sessSkipped = 0;
             UpdateStats();
@@ -776,8 +818,7 @@ namespace SucaiShaixuan
             }
             _left = 0;
             SetBusy(false);
-            LoadRecords();
-            RefreshFolderInfo();
+            LoadRecords(RefreshFolderInfo);
             if (!stopped) FlashTaskbar();   // finished (or stopped by itself) while another window was in front
         }
 
@@ -1112,8 +1153,7 @@ namespace SucaiShaixuan
                     errors.Add(r.Name + "：" + ex.Message);
                 }
             }
-            LoadRecords();
-            RefreshFolderInfo();
+            LoadRecords(RefreshFolderInfo);
             Log("标记了 " + (sel.Count - errors.Count) + " 个视频要重新检查。");
             if (errors.Count > 0)
             {

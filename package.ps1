@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "v3.0",
+    [string]$Version = "v3.1",
     # Folder that receives Bxe\ (and the zip next to it).
     [string]$OutRoot = (Join-Path (Split-Path $PSScriptRoot) "视频素材工具_v2"),
     [switch]$NoZip
@@ -35,7 +35,7 @@ Copy-Item (Join-Path $PSScriptRoot "package\创建桌面快捷方式.vbs") $app 
 Copy-Item (Join-Path $PSScriptRoot "package\设置.ini") $app -Force
 # Anything a test run left behind (the package ships with an empty 筛选记忆 and only the small model),
 # and the old names.
-foreach ($f in "上次设置.json", "上次设置.json.tmp", "运行日志.txt", "_Render.exe", "筛选记忆.txt", "筛选记忆_清空前.txt", "素材筛选器.exe", "素材筛选器.ico") {
+foreach ($f in "上次设置.json", "上次设置.json.tmp", "运行日志.txt", "_Render.exe", "筛选记忆.txt", "筛选记忆_清空前.txt", "AI密钥.dat", "AI密钥.dat.tmp", "素材筛选器.exe", "素材筛选器.ico") {
     $p = Join-Path $app $f
     if (Test-Path $p) { Remove-Item -LiteralPath $p -Force }
 }
